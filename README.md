@@ -32,7 +32,7 @@ CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
   --config configs/event_predictor.yaml
 ```
 
-M2 联合训练 RVT、Event neck 和 predictor，DINOv2 冻结；监督来自未来特征预测和历史 Event-RGB 对齐损失。默认 `model.detector_checkpoint: null`，不加载检测头、不计算 AP。`best.ckpt` 按验证预测损失 `val_feature_loss` 选择，`best_foreground.ckpt` 按前景 latent L1 选择，`last.ckpt` 用于恢复。
+M2 联合训练 RVT、Event neck 和 predictor，DINOv2 冻结；监督来自未来特征预测和历史 Event-RGB 对齐损失。默认 `model.detector_checkpoint: null`，不加载检测头、不计算 AP。`best.ckpt` 按验证预测损失 `val_feature_loss` 选择，`best_foreground.ckpt` 按前景 latent L1 选择。`last.ckpt` 每轮验证后独立覆盖保存，不依赖 best 是否改善；关闭验证时在每个 epoch 结束保存，用于恢复训练。
 
 RGB 基线 B1 和无对齐辅助的消融 M1 分别启动：
 

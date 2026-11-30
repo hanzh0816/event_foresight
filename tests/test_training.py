@@ -331,7 +331,11 @@ def test_cosine_schedule_uses_five_percent_warmup_and_absolute_minimum(tmp_path,
     trainer = make_trainer(cfg, "predictor")
     callback = next(callback for callback in trainer["callbacks"] if isinstance(callback, ModelCheckpoint))
     assert callback.monitor == "val_feature_loss" and callback.mode == "min"
-    assert callback.save_last and callback.save_top_k == 1
+    assert not callback.save_last and callback.save_top_k == 1
+    last = trainer["callbacks"][-1]
+    assert isinstance(last, ModelCheckpoint) and last.filename == "last"
+    assert last.monitor is None and last.save_top_k == 1 and not last.save_last
+    assert last.every_n_epochs == 1 and not last._save_on_train_epoch_end
 
 
 def test_predictor_initializer_is_only_used_by_predictor_stage(tmp_path):
@@ -353,30 +357,55 @@ def test_predictor_initializer_is_only_used_by_predictor_stage(tmp_path):
         DetectorTask(cfg, encoder=TinyEncoder(), detector=nn.Linear(2, 1), criterion=TinyCriterion())
 
 
-@pytest.mark.parametrize("max_steps,max_epochs,accumulation", [(1, 3, 1), (1, 3, 2), (1, 1, 2), (-1, 1, 2)])
+@pytest.mark.parametrize("max_steps,max_epochs,accumulation", [
+    (1, 3, 1), (1, 3, 2), (1, 1, 2), (-1, 1, 2), (-1, 3, 1), (-1, 3, 2),
+])
 def test_budget_validates_and_saves_best_and_last(tmp_path, max_steps, max_epochs, accumulation):
 
     class TinyValidatedTask(TinyPredictorTask):
         def val_dataloader(self):
             return DataLoader([sample(6), sample(7)], batch_size=2)
 
+        def on_validation_epoch_end(self):
+            # The first epoch is always best; subsequent validations get worse.
+            self.validation_totals[0] = self.validation_totals[3] * (self.current_epoch + 1)
+            super().on_validation_epoch_end()
+
+    saves = []
+
+    class RecordingCheckpoint(ModelCheckpoint):
+        def _save_checkpoint(self, trainer, filepath):
+            super()._save_checkpoint(trainer, filepath)
+            saved = torch.load(filepath, map_location="cpu", weights_only=False)
+            saves.append((self.filename, saved["epoch"], saved["global_step"]))
+            if self.filename == "last":
+                assert saved["callbacks"][best.state_key]["best_model_score"] == 1
+
     cfg = config(tmp_path)
     cfg["optimization"].update(max_steps=max_steps, epochs=max_epochs, accumulation_steps=accumulation)
     task = TinyValidatedTask(cfg, forecaster=TinyForecaster())
-    best = ModelCheckpoint(dirpath=tmp_path / "checkpoints", filename="best", monitor="val_feature_loss",
-                           mode="min", save_top_k=1, save_last=True, save_on_train_epoch_end=False)
+    checkpoint_options = dict(dirpath=tmp_path / "checkpoints", save_top_k=1, save_last=False,
+                              every_n_epochs=1, enable_version_counter=False, save_on_train_epoch_end=False)
+    best = RecordingCheckpoint(filename="best", monitor="val_feature_loss", mode="min", **checkpoint_options)
+    last = RecordingCheckpoint(filename="last", monitor=None, **checkpoint_options)
     trainer = Trainer(accelerator="cpu", devices=1, max_steps=max_steps, max_epochs=max_epochs,
                       accumulate_grad_batches=accumulation,
-                      callbacks=[ValidateAtStepBudget(), best], logger=False,
+                      callbacks=[ValidateAtStepBudget(), best, last], logger=False,
                       enable_progress_bar=False, enable_model_summary=False, num_sanity_val_steps=0)
     trainer.fit(task)
-    expected_steps = 1 if max_steps == 1 else 2
+    steps_per_epoch = (3 + accumulation - 1) // accumulation
+    completed_epochs = 1 if max_steps == 1 else max_epochs
+    first_epoch_steps = 1 if max_steps == 1 else steps_per_epoch
+    expected_steps = first_epoch_steps * completed_epochs
     assert task.last_validation_step == trainer.global_step == expected_steps
-    assert best.best_model_path.endswith("best.ckpt") and torch.isfinite(best.best_model_score)
-    for filename in ("best.ckpt", "last.ckpt"):
+    assert best.best_model_path.endswith("best.ckpt") and best.best_model_score == 1
+    assert saves == [("best", 0, first_epoch_steps)] + [
+        ("last", epoch, first_epoch_steps * (epoch + 1)) for epoch in range(completed_epochs)]
+    for filename, step in (("best.ckpt", first_epoch_steps), ("last.ckpt", expected_steps)):
         saved = torch.load(tmp_path / "checkpoints" / filename, map_location="cpu", weights_only=False)
-        assert saved["global_step"] == expected_steps
-        assert all(torch.equal(task.state_dict()[key], value) for key, value in saved["state_dict"].items())
+        assert saved["global_step"] == step
+        if filename == "last.ckpt":
+            assert all(torch.equal(task.state_dict()[key], value) for key, value in saved["state_dict"].items())
 
 
 def test_train_cli_uses_configured_stage_and_initializer(tmp_path, monkeypatch):
@@ -405,8 +434,9 @@ def test_shared_head_enables_ap_selection_and_separate_foreground_checkpoint(tmp
     checkpoints = [callback for callback in trainer['callbacks'] if isinstance(callback, ModelCheckpoint)]
     ap = next(callback for callback in checkpoints if callback.monitor == 'val_AP')
     foreground = next(callback for callback in checkpoints if callback.monitor == 'val_foreground_l1')
-    assert ap.mode == 'max' and ap.save_last and ap.save_top_k == 1
-    assert foreground.mode == 'min' and foreground.save_top_k == 1
+    assert ap.mode == 'max' and not ap.save_last and ap.save_top_k == 1
+    assert foreground.mode == 'min' and not foreground.save_last and foreground.save_top_k == 1
+    assert checkpoints[-1].filename == 'last' and checkpoints[-1].monitor is None
 
 
 def test_predictor_resume_restores_embedded_head_without_external_checkpoint(tmp_path, monkeypatch):

@@ -37,21 +37,23 @@ def make_trainer(config, stage, *, limit_train_batches=None, limit_val_batches=N
     if limit_val_batches is None:
         limit_val_batches = runtime.get("limit_val_batches", 1.0)
     folder = Path(config["output_dir"])
-    checkpoint_options = dict(dirpath=folder / "checkpoints", save_last=True,
+    checkpoint_options = dict(dirpath=folder / "checkpoints", save_last=False,
+                              save_top_k=1, every_n_epochs=1,
                               enable_version_counter=False, auto_insert_metric_name=False)
+    callbacks = [ValidateAtStepBudget()]
     if limit_val_batches:
         has_head = config["model"].get("detector_checkpoint") or config.get("resume_detector_checkpoint")
         monitor, mode = ("val_AP", "max") if stage == "detector" or has_head else ("val_feature_loss", "min")
-        checkpoint = ModelCheckpoint(filename="best", monitor=monitor, mode=mode,
-                                     save_top_k=1, save_on_train_epoch_end=False, **checkpoint_options)
-    else:
-        checkpoint = ModelCheckpoint(save_top_k=0, save_on_train_epoch_end=True, **checkpoint_options)
-    callbacks = [ValidateAtStepBudget(), checkpoint]
+        callbacks.append(ModelCheckpoint(filename="best", monitor=monitor, mode=mode,
+                                         save_on_train_epoch_end=False, **checkpoint_options))
     if limit_val_batches and stage == "predictor":
         callbacks.append(ModelCheckpoint(filename="best_foreground", monitor="val_foreground_l1", mode="min",
-                                         save_top_k=1, save_last=False, save_on_train_epoch_end=False,
-                                         dirpath=folder / "checkpoints", auto_insert_metric_name=False,
-                                         enable_version_counter=False))
+                                         save_on_train_epoch_end=False, **checkpoint_options))
+    # A separate unmonitored callback saves every epoch, even when no best improves.
+    # Run it last so the checkpoint includes this epoch's updated best-callback states.
+    callbacks.append(ModelCheckpoint(filename="last", monitor=None,
+                                     save_on_train_epoch_end=not bool(limit_val_batches),
+                                     **checkpoint_options))
     return Trainer(
         accelerator="gpu", devices="auto",
         strategy=DDPStrategy(broadcast_buffers=False) if torch.cuda.device_count() > 1 else "auto",
