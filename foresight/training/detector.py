@@ -65,8 +65,9 @@ class DetectorTask(_ForecastTask):
         return postprocess(self(rgb))
 
     def training_step(self, batch, batch_idx):
-        losses = self.criterion(self(batch["future_rgb_target"]), batch["targets"], sync_num_boxes=True)
-        batch_size = len(batch["future_rgb_target"])
+        rgb = batch["current_rgb"] if "current_rgb" in batch else batch["future_rgb_target"]
+        losses = self.criterion(self(rgb), batch["targets"], sync_num_boxes=True)
+        batch_size = len(rgb)
         log_training_losses(self, {f"train_{key}": value for key, value in losses.items()},
                             batch_size=batch_size)
         return self._training_loss(losses["loss"], batch_size)
@@ -77,7 +78,8 @@ class DetectorTask(_ForecastTask):
     def validation_step(self, batch, batch_idx):
         if "val" in self.datasets and self.global_rank >= len(self.datasets["val"]):
             return
-        predictions = self.predict(batch["future_rgb_target"])
+        rgb = batch["current_rgb"] if "current_rgb" in batch else batch["future_rgb_target"]
+        predictions = self.predict(rgb)
         for prediction, meta in zip(predictions, batch["meta"]):
             self.validation_predictions.append({
                 "sample_id": meta["sample_id"], "target_id": meta["target_id"],

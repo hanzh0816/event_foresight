@@ -1,0 +1,29 @@
+# v3 fixed-window teacher; every fourth original RGB frame supplies supervision.
+extends: event_predictor.yaml
+stage: teacher
+output_dir: $Work/outputs/v3_teacher/teacher
+data:
+  task: current_frame
+  sample_history_frames: 1
+  context_frames: 1
+  train_phases: [0]
+  val_phases: [0]
+  test_phases: [0, 1, 2, 3]
+  batch_size: 8
+  num_workers: 4
+  event_window_us: 50000
+model:
+  predictor_checkpoint: null
+  rgb_checkpoint: null
+  detector_checkpoint: null
+optimization:
+  epochs: 20
+  max_steps: -1
+  accumulation_steps: 1
+  lr: 0.0002
+  warmup_fraction: 0.05
+  activation_checkpointing: true
+teacher_loss:
+  beta: 1.0
+  cosine_weight: 0.2
+  active_weight: 1.0

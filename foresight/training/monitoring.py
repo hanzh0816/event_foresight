@@ -80,6 +80,11 @@ def overview_layout(stage):
         charts["Prediction loss (epoch)"] = ["Multiline", [
             "^monitor/train/prediction_loss_epoch$", "^monitor/val/prediction_loss$"]]
         charts["Validation foreground L1"] = ["Multiline", ["^monitor/val/foreground_l1$"]]
+    if stage == "teacher":
+        charts["Teacher alignment objective"] = ["Multiline", [
+            "^monitor/train/total_loss_epoch$", "^monitor/val/prediction_loss$"]]
+        charts["Teacher feature L1"] = ["Multiline", [
+            "^details/latent/all/l1$", "^details/loss/val/active_l1$"]]
     return {"Training overview": charts}
 
 

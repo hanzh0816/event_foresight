@@ -94,8 +94,17 @@ def load_config(filename, _seen=None):
                            cpu_threads=4, log_every=10,
                            limit_train_batches=1.0, limit_val_batches=1.0).items():
         runtime.setdefault(key, value)
-    if "stage" in config and config["stage"] not in ("predictor", "detector"):
-        raise ValueError("stage must be predictor or detector")
+    if "stage" in config and config["stage"] not in ("predictor", "detector", "teacher"):
+        raise ValueError("stage must be predictor, detector or teacher")
+    if data.get("task") == "current_frame":
+        if config.get("stage") not in ("teacher", "detector"):
+            raise ValueError("Current-frame data is reserved for teacher and detector stages")
+        if data.get("train_phases", [0]) != [0]:
+            raise ValueError("The v3 experiment trains only fixed phase-0 5 Hz RGB keyframes")
+        if config.get("stage") == "detector" and config["optimization"].get("accumulation_steps", 1) != 1:
+            raise ValueError("Current-frame detector requires accumulation_steps=1 for box-normalized loss")
+    elif config.get("stage") == "teacher":
+        raise ValueError("Teacher training requires data.task: current_frame")
     for key, minimum in (("batch_size", 1), ("num_workers", 0)):
         if type(data[key]) is not int or data[key] < minimum:
             raise ValueError(f"data.{key} must be an integer >= {minimum}")

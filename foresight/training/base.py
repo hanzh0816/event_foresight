@@ -31,9 +31,9 @@ class _ForecastTask(LightningModule):
             self.config["optimization"]["rgb_finetune"] = True
         self.save_hyperparameters({"config": self.config})
         data = config["data"]
-        if self.stage == "detector":
+        if self.stage in ("detector", "teacher"):
             if forecaster is not None:
-                raise ValueError("Detector training accepts an encoder, not a forecaster")
+                raise ValueError("Current-frame training accepts an encoder, not a forecaster")
             if encoder is None:
                 from ..models.encoder import DINOFeatureEncoder
                 encoder = DINOFeatureEncoder(
@@ -70,10 +70,19 @@ class _ForecastTask(LightningModule):
     def _loader(self, split):
         from ..data import dataset_from_config, collate_rgb
         data = self.config["data"]
+        current_frame = data.get("task") == "current_frame"
+        if current_frame:
+            from ..data.current_frame import current_frame_dataset_from_config, collate_current_frame
+            collate_rgb = collate_current_frame
         if split not in self.datasets:
-            self.datasets[split] = dataset_from_config(
-                self.config, split, future_rgb=True, prediction_frames=1,
-                target_only=self.stage == "detector")
+            if current_frame:
+                self.datasets[split] = current_frame_dataset_from_config(
+                    self.config, split, include_events=self.stage == "teacher",
+                    require_labels=self.stage == "detector")
+            else:
+                self.datasets[split] = dataset_from_config(
+                    self.config, split, future_rgb=True, prediction_frames=1,
+                    target_only=self.stage == "detector")
         dataset = self.datasets[split]
         if not len(dataset):
             raise ValueError(f"No valid DSEC {split} windows")
@@ -197,7 +206,7 @@ class _ForecastTask(LightningModule):
 
     def _training_spec(self):
         data = self.config["data"]
-        return {
+        spec = {
             "batch_size_per_gpu": data["batch_size"],
             "accumulation_steps": self.config["optimization"].get("accumulation_steps", 1),
             "world_size": self.trainer.world_size if self._trainer is not None else None,
@@ -206,6 +215,11 @@ class _ForecastTask(LightningModule):
             "train_sequences": data.get("train_sequences"),
             "train_sample_ids": data.get("train_sample_ids"),
         }
+        if data.get("task") == "current_frame":
+            spec.update(task="current_frame", train_phases=data.get("train_phases", [0]),
+                        keyframe_stride=4, keyframe_phase=0,
+                        teacher_loss=deepcopy(self.config.get("teacher_loss", {})))
+        return spec
 
     def on_save_checkpoint(self, checkpoint):
         # Keep the complete stage model, including its frozen feature encoder.

@@ -24,6 +24,21 @@ def input_spec(config, model):
     data = config["data"]
     if tuple(data["image_size"]) != tuple(model.image_size):
         raise ValueError("Dataset image_size differs from the loaded DINO World model")
+    if data.get("task") == "current_frame":
+        return {
+            "task": "current_frame", "image_size": list(data["image_size"]),
+            "feature_space": model.feature_space,
+            "preprocessing": "pil-bilinear-imagenet-mean-std",
+            "prediction_ms": 0, "context_frames": 1, "sample_history_frames": 1,
+            "frame_interval_s": 0.05, "keyframe_stride": 4, "keyframe_phase": 0,
+            "tolerance_us": data.get("tolerance_us", 1000),
+            "events": {"window_us": 50000, "alignment": "centered-half-open",
+                       "bins": data.get("event_bins", 10),
+                       "input_size": list(config["model"].get("event", {}).get("input_size", [512, 1024])),
+                       "representation": "polarity-major-count-log1p",
+                       "coordinates": "left_distorted_event",
+                       "activity_threshold": data.get("event_activity_threshold", 1)},
+        }
     if hasattr(model, "history_length") and data.get("context_frames", 4) != model.history_length:
         raise ValueError("Dataset context_frames differs from the DINO World model")
     spec = {
@@ -76,7 +91,7 @@ def load_predictor(predictor, filename, *, forecaster=None):
 def validate_encoder(saved, forecaster):
     expected = forecaster.encoder.state_dict()
     # Both training stages save the same encoder component under their owner.
-    prefix = "encoder." if saved["stage"] == "detector" else "forecaster.encoder."
+    prefix = "encoder." if saved["stage"] in ("detector", "teacher") else "forecaster.encoder."
     actual = component_state(saved, prefix)
     if expected.keys() != actual.keys() or any(
             not isinstance(actual[key], torch.Tensor) or expected[key].dtype != actual[key].dtype

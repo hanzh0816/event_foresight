@@ -115,8 +115,8 @@ def resume_config(config, checkpoint, stage):
 def run(config, *, stage=None, resume=None, output_dir=None, max_steps=None, epochs=None,
         batch_size=None, num_workers=None, limit_train_batches=None, limit_val_batches=None):
     stage = stage or config.get("stage")
-    if stage not in ("predictor", "detector"):
-        raise ValueError("stage must be predictor or detector")
+    if stage not in ("predictor", "detector", "teacher"):
+        raise ValueError("stage must be predictor, detector or teacher")
     if not resume and config.get("resume_overrides"):
         raise ValueError("resume_overrides requires --resume")
     if stage == "detector" and any(config["model"].get(key) for key in ("predictor_checkpoint", "rgb_checkpoint")):
@@ -174,7 +174,11 @@ def run(config, *, stage=None, resume=None, output_dir=None, max_steps=None, epo
         torch.set_num_threads(runtime.get("cpu_threads", 4))
         torch.set_float32_matmul_precision("high")
         seed_everything(runtime.get("seed", 42), workers=True)
-        task = PredictorTask(config) if stage == "predictor" else DetectorTask(config)
+        if stage == "teacher":
+            from .teacher import TeacherTask
+            task = TeacherTask(config)
+        else:
+            task = PredictorTask(config) if stage == "predictor" else DetectorTask(config)
         trainer = make_trainer(config, stage, limit_train_batches=limit_train_batches,
                                limit_val_batches=limit_val_batches)
         if trainer.is_global_zero:
