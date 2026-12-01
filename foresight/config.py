@@ -1,6 +1,7 @@
 """YAML configuration; source paths use the repository, runtime paths use $Work."""
 
 from copy import deepcopy
+import math
 import os
 from pathlib import Path
 import re
@@ -133,9 +134,43 @@ def load_config(filename, _seen=None):
         raise ValueError("The unchanged DSEC protocol requires frame_interval_s=0.05")
     if not isinstance(model.get("predictor", {}), dict):
         raise ValueError("model.predictor must be a mapping")
-    unknown_model_keys = model.keys() - {"encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint", "detector_checkpoint", "predictor", "event"}
+    unknown_model_keys = model.keys() - {"encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint", "detector_checkpoint", "predictor", "event", "teacher"}
     if unknown_model_keys:
         raise ValueError(f"Unsupported model configuration fields: {sorted(unknown_model_keys)}")
+    teacher = model.get("teacher", {})
+    if not isinstance(teacher, dict):
+        raise ValueError("model.teacher must be a mapping")
+    if teacher.keys() - {"type", "adapter_channels"}:
+        raise ValueError("model.teacher only supports type and adapter_channels")
+    teacher_type = teacher.get("type", "rvt")
+    if teacher_type not in ("rvt", "dinov2_adapter"):
+        raise ValueError("model.teacher.type must be rvt or dinov2_adapter")
+    if teacher and config.get("stage") != "teacher":
+        raise ValueError("model.teacher is reserved for teacher training")
+    if "adapter_channels" in teacher:
+        channels = teacher["adapter_channels"]
+        if (teacher_type != "dinov2_adapter" or not isinstance(channels, (list, tuple))
+                or len(channels) != 3 or any(type(value) is not int or value < 1 for value in channels)):
+            raise ValueError("model.teacher.adapter_channels requires dinov2_adapter and three positive integers")
+    options = config["optimization"]
+    if teacher_type == "dinov2_adapter":
+        if not isinstance(model.get("event", {}), dict):
+            raise ValueError("model.event must be a mapping")
+        if not model.get("event", {}).get("enabled", False):
+            raise ValueError("DINOv2 event teacher requires model.event.enabled")
+        for key in ("lr", "backbone_lr"):
+            value = options.get(key)
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"optimization.{key} must be a finite positive number")
+        minimum = options.get("min_lr", 1e-6)
+        if (type(minimum) not in (int, float) or not math.isfinite(minimum)
+                or not 0 <= minimum <= min(options["lr"], options["backbone_lr"])):
+            raise ValueError("optimization.min_lr must lie between zero and both teacher learning rates")
+        warmup = options.get("warmup_fraction", 0.05)
+        if type(warmup) not in (int, float) or not math.isfinite(warmup) or not 0 <= warmup <= 1:
+            raise ValueError("optimization.warmup_fraction must be a finite number in [0,1]")
+    elif "backbone_lr" in options:
+        raise ValueError("optimization.backbone_lr requires model.teacher.type: dinov2_adapter")
     if runtime["precision"] not in ("bf16-mixed", "32-true"):
         raise ValueError("precision must be bf16-mixed or 32-true")
     for container, keys in ((data, ("root",)),

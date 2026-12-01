@@ -48,11 +48,8 @@ class TeacherTask(_ForecastTask):
         super().__init__(config, encoder=encoder)
         self.encoder.requires_grad_(False).eval()
         if teacher is None:
-            from ..models.teacher import EventDINOTeacher
-            teacher = EventDINOTeacher(
-                image_size=config["data"]["image_size"],
-                event_options=config["model"].get("event", {}),
-                activation_checkpointing=config["optimization"].get("activation_checkpointing", True))
+            from ..models.teacher import build_teacher
+            teacher = build_teacher(config, encoder=self.encoder)
         self.teacher = teacher
         self.loss_options = deepcopy(config.get("teacher_loss", {}))
         self.validation_totals = None
@@ -65,6 +62,39 @@ class TeacherTask(_ForecastTask):
 
     def forward(self, centered_events):
         return self.teacher(centered_events)
+
+    def optimizer_parameter_groups(self):
+        if self.config["model"].get("teacher", {}).get("type", "rvt") != "dinov2_adapter":
+            return super().optimizer_parameter_groups()
+        options = self.config["optimization"]
+        groups = [
+            {"name": "event_adapter", "lr": options["lr"],
+             "params": [p for p in self.teacher.event_adapter.parameters() if p.requires_grad]},
+            {"name": "dino_backbone", "lr": options["backbone_lr"],
+             "params": [p for p in self.teacher.backbone.parameters() if p.requires_grad]},
+        ]
+        grouped_ids = [id(parameter) for group in groups for parameter in group["params"]]
+        if (any(not group["params"] for group in groups)
+                or len(grouped_ids) != len(set(grouped_ids))
+                or set(grouped_ids) != {id(parameter) for parameter in self.trainable_parameters()}):
+            raise ValueError("Teacher optimizer must include each trainable adapter/backbone parameter exactly once")
+        return groups
+
+    def _training_spec(self):
+        spec = super()._training_spec()
+        teacher = self.config["model"].get("teacher", {})
+        if teacher.get("type", "rvt") == "dinov2_adapter":
+            options = self.config["optimization"]
+            spec["teacher_model"] = deepcopy(teacher)
+            spec["teacher_optimization"] = {
+                "lr": options["lr"], "backbone_lr": options["backbone_lr"],
+                "weight_decay": options["weight_decay"],
+                "betas": list(options.get("betas", (0.9, 0.95))),
+                "scheduler": options.get("scheduler", "cosine"),
+                "warmup_fraction": options.get("warmup_fraction", 0.05),
+                "min_lr": options.get("min_lr", 1e-6),
+            }
+        return spec
 
     def feature_outputs(self, batch):
         # Finish target encoding before allocating the trainable activation graph.

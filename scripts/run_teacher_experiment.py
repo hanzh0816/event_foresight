@@ -1,7 +1,7 @@
-"""Run both 20-epoch training jobs, then paired teacher detection evaluation.
+"""Train a 20-epoch teacher, then run paired detection evaluation.
 
 GPU assignment is explicit. Check availability and peak memory before launching
-two jobs on the same device; this script never selects or evicts other jobs.
+jobs; a completed detector can be reused instead of training another one.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,8 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 EPOCHS = 20
 
 
@@ -49,24 +52,27 @@ def live_record(record):
     return bool(pid and identity and process_identity(pid) == identity)
 
 
-def training_command(stage, output, resume_checkpoint=None):
-    recipe = "teacher.yaml" if stage == "teacher" else "teacher_detector.yaml"
-    command = [sys.executable, "-m", "foresight.train", "--config", str(ROOT / "configs" / recipe),
+def training_command(stage, output, resume_checkpoint=None, *, teacher_config=None):
+    recipe = teacher_config or ROOT / "configs/teacher.yaml"
+    if stage == "detector":
+        recipe = ROOT / "configs/teacher_detector.yaml"
+    command = [sys.executable, "-m", "foresight.train", "--config", str(recipe),
                "--output-dir", str(output / stage)]
     if resume_checkpoint is not None:
         command.extend(["--resume", str(resume_checkpoint)])
     return command
 
 
-def evaluation_command(split, output):
-    return [sys.executable, "-m", "foresight.evaluate_teacher", "--config", str(ROOT / "configs/teacher.yaml"),
+def evaluation_command(split, output, *, teacher_config=None, detector_checkpoint=None):
+    return [sys.executable, "-m", "foresight.evaluate_teacher", "--config",
+            str(teacher_config or ROOT / "configs/teacher.yaml"),
             "--teacher-checkpoint", str(output / "teacher/checkpoints/best.ckpt"),
-            "--detector-checkpoint", str(output / "detector/checkpoints/best.ckpt"),
+            "--detector-checkpoint", str(detector_checkpoint or output / "detector/checkpoints/best.ckpt"),
             "--split", split, "--output", str(output / f"metrics_{split}.json")]
 
 
-def checkpoint_summary(path, stage):
-    """Inspect a checkpoint produced by this experiment, not an external asset."""
+def checkpoint_summary(path, stage, *, require_complete=True):
+    """Validate the formal recipe, and completion when inspecting last.ckpt."""
     import torch
     saved = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
     config = saved.get("config", {})
@@ -82,13 +88,78 @@ def checkpoint_summary(path, stage):
     if data.get("task") != "current_frame" or data.get("train_phases") != [0]:
         raise ValueError(f"{path}: expected current-frame training on global phase zero")
     epoch = saved.get("epoch", -1)
-    if epoch < EPOCHS - 1 or saved.get("global_step", 0) < 1:
+    if saved.get("global_step", 0) < 1 or (require_complete and epoch < EPOCHS - 1):
         raise UnfinishedTraining(f"{path}: training did not reach epoch {EPOCHS}")
     completed = saved.get("loops", {}).get("fit_loop", {}).get("epoch_progress", {}).get("current", {}).get("completed", 0)
-    if completed < EPOCHS:
+    if require_complete and completed < EPOCHS:
         raise UnfinishedTraining(f"{path}: only {completed} full epochs completed; expected {EPOCHS}")
     return {"path": str(path), "epoch": epoch, "global_step": saved["global_step"],
             "completed_epochs": completed, "epochs": EPOCHS, "max_steps": -1}
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def config_identity(path):
+    """Pin the selected YAML and every inherited file across a resume."""
+    import yaml
+    files = []
+    seen = set()
+    current = path.expanduser().resolve()
+    while True:
+        if current in seen:
+            raise ValueError("Configuration inheritance cycle")
+        seen.add(current)
+        files.append({"path": str(current), "sha256": file_sha256(current)})
+        config = yaml.safe_load(current.read_text())
+        if not isinstance(config, dict):
+            raise ValueError(f"{current}: configuration must be a mapping")
+        parent = config.get("extends")
+        if not parent:
+            break
+        current = (current.parent / Path(os.path.expandvars(parent)).expanduser()).resolve()
+    return {"path": str(path.expanduser().resolve()), "files": files}
+
+
+def external_detector_identity(path):
+    """A best snapshot may precede epoch 20; its sibling last proves completion."""
+    from foresight.models.checkpoints import TRAINING_FORMAT, read_checkpoint
+
+    path = path.expanduser().resolve()
+    last = path.parent / "last.ckpt"
+    saved = read_checkpoint(path)
+    finished = read_checkpoint(last)
+    for source, checkpoint in ((path, saved), (last, finished)):
+        if checkpoint.get("foresight_format") != TRAINING_FORMAT or checkpoint.get("stage") != "detector":
+            raise ValueError(f"{source}: expected a full detector training checkpoint")
+        state = checkpoint["state_dict"]
+        if any(not any(key.startswith(prefix) for key in state) for prefix in ("encoder.", "detector.")):
+            raise ValueError(f"{source}: checkpoint must include both the frozen encoder and detector")
+        spec = checkpoint.get("input_spec", {})
+        if spec.get("task") != "current_frame" or spec.get("keyframe_stride") != 4 or spec.get("keyframe_phase") != 0:
+            raise ValueError(f"{source}: expected current-frame phase-zero detector input protocol")
+        if not checkpoint.get("detector_architecture") or not checkpoint.get("encoder_architecture"):
+            raise ValueError(f"{source}: missing detector or encoder architecture")
+        config = checkpoint["config"]
+        model, data, runtime = config.get("model", {}), config.get("data", {}), config.get("runtime", {})
+        if (model.get("event", {}).get("enabled", False)
+                or any(model.get(key) for key in ("predictor_checkpoint", "rgb_checkpoint"))):
+            raise ValueError(f"{source}: reused detector must have trained on real frozen DINO features")
+        val_limit = runtime.get("limit_val_batches", 1.0)
+        if data.get("val_phases", [0]) != [0] or type(val_limit) is not float or val_limit != 1.0:
+            raise ValueError(f"{source}: detector selection requires full phase-zero validation")
+    for key in ("config", "input_spec", "detector_architecture", "encoder_architecture"):
+        if saved.get(key) != finished.get(key):
+            raise ValueError(f"{path}: best and last detector {key} differ")
+    best_summary = checkpoint_summary(path, "detector", require_complete=False)
+    last_summary = checkpoint_summary(last, "detector")
+    return {"path": str(path), "sha256": file_sha256(path), "checkpoint": best_summary,
+            "completion_checkpoint": {**last_summary, "sha256": file_sha256(last)}}
 
 
 def finish_training(record, returncode, output, stage):
@@ -186,6 +257,16 @@ def launch(command, gpu, log_path):
 
 
 def run(args):
+    teacher_config = Path(getattr(args, "teacher_config", None) or ROOT / "configs/teacher.yaml").expanduser().resolve()
+    detector_checkpoint = getattr(args, "detector_checkpoint", None)
+    detector_checkpoint = Path(detector_checkpoint).expanduser().resolve() if detector_checkpoint else None
+    if detector_checkpoint is None and not args.detector_gpu:
+        raise ValueError("--detector-gpu is required when training a new detector")
+    teacher_gpus = [gpu.strip() for gpu in args.teacher_gpu.split(",")]
+    if any(not gpu for gpu in teacher_gpus) or len(set(teacher_gpus)) != len(teacher_gpus):
+        raise ValueError("--teacher-gpu requires distinct, nonempty CUDA device IDs")
+    teacher_gpu = ",".join(teacher_gpus)
+    evaluation_gpu = teacher_gpus[0]
     output = args.output_dir.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=args.resume)
     with (output / ".orchestrator.lock").open("a") as lock:
@@ -203,6 +284,15 @@ def run(args):
                 "resumed_at": now(), "previous_status": state.get("status"), "previous_pid": state.get("pid")})
         else:
             state = {"created_at": now(), "output_dir": str(output), "jobs": {}, "attempts": []}
+        inputs = {"teacher_config": config_identity(teacher_config),
+                  "detector_checkpoint": external_detector_identity(detector_checkpoint) if detector_checkpoint else None}
+        if args.resume:
+            previous_inputs = state.get("inputs")
+            if previous_inputs is not None and previous_inputs != inputs:
+                raise ValueError("Experiment inputs changed: teacher config or detector checkpoint path/hash differs")
+            if previous_inputs is None and (detector_checkpoint is not None or teacher_config != ROOT / "configs/teacher.yaml"):
+                raise ValueError("Legacy experiment has no input provenance; cannot change its teacher config or detector")
+        state["inputs"] = inputs
         state.update(status="running", pid=os.getpid(), process_start_ticks=process_identity(os.getpid()),
                      started_at=now(), ended_at=None, error=None)
         logs = output / "logs"
@@ -215,7 +305,14 @@ def run(args):
         save()
         jobs = {}
         try:
-            for stage, gpu in (("teacher", args.teacher_gpu), ("detector", args.detector_gpu)):
+            stages = [("teacher", teacher_gpu)]
+            if detector_checkpoint is not None:
+                state["jobs"]["detector"] = {"status": "completed", "reused": True,
+                                              **inputs["detector_checkpoint"]}
+                save()
+            else:
+                stages.append(("detector", args.detector_gpu))
+            for stage, gpu in stages:
                 previous = state["jobs"].get(stage, {})
                 record = {"status": "pending", "gpu": gpu, "started_at": now(), "log": str(logs / f"{stage}.log")}
                 state["jobs"][stage] = record
@@ -226,7 +323,7 @@ def run(args):
                         state["jobs"][stage] = {**previous, "status": "completed", "checkpoint": summary,
                                                  "resumed_as_completed": True}
                         continue
-                    command = training_command(stage, output, last)
+                    command = training_command(stage, output, last, teacher_config=teacher_config)
                     record["command"] = command
                     process, log = launch(command, gpu, Path(record["log"]))
                     record.update(status="running", pid=process.pid, process_start_ticks=process_identity(process.pid))
@@ -245,12 +342,13 @@ def run(args):
                 if args.resume and previous.get("status") == "completed":
                     previous["report"] = check_evaluation(metrics, split)
                     continue
-                command = evaluation_command(split, output)
-                record = {"status": "pending", "command": command, "gpu": args.teacher_gpu,
+                command = evaluation_command(split, output, teacher_config=teacher_config,
+                                             detector_checkpoint=detector_checkpoint)
+                record = {"status": "pending", "command": command, "gpu": evaluation_gpu,
                           "started_at": now(), "log": str(logs / f"{name}.log")}
                 state["jobs"][name] = record
                 save()
-                process, log = launch(command, args.teacher_gpu, Path(record["log"]))
+                process, log = launch(command, evaluation_gpu, Path(record["log"]))
                 record.update(status="running", pid=process.pid, process_start_ticks=process_identity(process.pid))
                 save()
                 with log:
@@ -283,8 +381,11 @@ def run(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--output-dir", required=True, type=Path)
-    parser.add_argument("--teacher-gpu", required=True)
-    parser.add_argument("--detector-gpu", required=True)
+    parser.add_argument("--teacher-config", type=Path, default=ROOT / "configs/teacher.yaml")
+    parser.add_argument("--teacher-gpu", required=True, help="CUDA device IDs, comma-separated for DDP")
+    parser.add_argument("--detector-gpu", help="Required only when training a new detector")
+    parser.add_argument("--detector-checkpoint", type=Path,
+                        help="Reuse a completed detector; sibling last.ckpt must prove all 20 epochs completed")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args(argv)
     return run(args)

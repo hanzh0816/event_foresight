@@ -14,6 +14,7 @@ import yaml
 from foresight.config import load_config
 from foresight.models.checkpoints import TRAINING_FORMAT
 from foresight.training.detector import DetectorTask
+from foresight.training.runner import resume_config
 from foresight.training.teacher import TeacherTask, teacher_losses
 
 
@@ -293,4 +294,204 @@ def test_teacher_and_detector_recipes_use_sparse_current_frames_and_twenty_epoch
     path = tmp_path / "invalid.yaml"
     path.write_text(yaml.safe_dump(changed))
     with pytest.raises(ValueError, match="accumulation_steps=1"):
+        load_config(path)
+
+
+class TinyDINOAdapterTeacher(nn.Module):
+    architecture = dict(model="tiny-dinov2-event-teacher", feature_dim=8)
+
+    def __init__(self, encoder):
+        super().__init__()
+        self.event_adapter = nn.Conv2d(4, 3, 1)
+        self.backbone = deepcopy(encoder.projection).requires_grad_(True)
+
+    def forward(self, events):
+        tokens = F.adaptive_avg_pool2d(self.event_adapter(events), (1, 2)).flatten(2).transpose(1, 2)
+        return self.backbone(tokens)
+
+
+def dinov2_recipe(tmp_path):
+    config = recipe(tmp_path)
+    config["data"]["root"] = str(tmp_path / "data")
+    config["model"]["teacher"] = dict(type="dinov2_adapter", adapter_channels=[4, 8, 16])
+    config["optimization"]["backbone_lr"] = 1e-4
+    return config
+
+
+def test_teacher_factory_receives_frozen_target_encoder(tmp_path, monkeypatch):
+    encoder = TinyEncoder()
+    teacher = TinyDINOAdapterTeacher(encoder)
+
+    def factory(config, *, encoder):
+        assert config["model"]["teacher"]["type"] == "dinov2_adapter"
+        assert not encoder.training and all(not p.requires_grad for p in encoder.parameters())
+        return teacher
+
+    monkeypatch.setattr("foresight.models.teacher.build_teacher", factory)
+    task = TeacherTask(dinov2_recipe(tmp_path), encoder=encoder)
+    assert task.teacher is teacher
+
+
+def test_dinov2_teacher_updates_both_groups_and_preserves_target(tmp_path):
+    encoder = TinyEncoder()
+    task = TeacherTask(dinov2_recipe(tmp_path), encoder=encoder,
+                       teacher=TinyDINOAdapterTeacher(encoder))
+    original_target = deepcopy(task.encoder.state_dict())
+    original_teacher = deepcopy(task.teacher.state_dict())
+    optimizer = task.configure_optimizers()
+    assert [group["name"] for group in optimizer.param_groups] == ["event_adapter", "dino_backbone"]
+    assert [group["lr"] for group in optimizer.param_groups] == [1e-3, 1e-4]
+    grouped = [id(parameter) for group in optimizer.param_groups for parameter in group["params"]]
+    assert len(grouped) == len(set(grouped))
+    assert set(grouped) == {id(parameter) for parameter in task.trainable_parameters()}
+    assert not set(grouped).intersection(id(parameter) for parameter in task.encoder.parameters())
+    task.feature_outputs(batch())["total"].backward()
+    assert all(parameter.grad is not None and parameter.grad.abs().sum() > 0
+               for parameter in task.teacher.parameters())
+    optimizer.step()
+    assert all(not torch.equal(value, task.teacher.state_dict()[key])
+               for key, value in original_teacher.items())
+    assert all(torch.equal(value, task.encoder.state_dict()[key])
+               for key, value in original_target.items())
+    assert all(not parameter.requires_grad and parameter.grad is None
+               for parameter in task.encoder.parameters())
+    assert not task.encoder.training
+
+
+@pytest.mark.parametrize("broken", ["missing", "duplicate", "empty"])
+def test_dinov2_teacher_optimizer_rejects_incomplete_or_duplicate_groups(tmp_path, broken):
+    encoder = TinyEncoder()
+    teacher = TinyDINOAdapterTeacher(encoder)
+    if broken == "missing":
+        teacher.extra = nn.Parameter(torch.ones(1))
+    elif broken == "duplicate":
+        teacher.backbone = teacher.event_adapter
+    else:
+        teacher.backbone.requires_grad_(False)
+    task = TeacherTask(dinov2_recipe(tmp_path), encoder=encoder, teacher=teacher)
+    with pytest.raises(ValueError, match="exactly once"):
+        task.configure_optimizers()
+
+
+def test_dinov2_teacher_cosine_resume_restores_optimizer_scheduler_and_recipe(tmp_path):
+    config = dinov2_recipe(tmp_path)
+    config["optimization"].update(scheduler="cosine", max_steps=6, warmup_fraction=0.5,
+                                  min_lr=1e-6)
+
+    def make_task():
+        torch.manual_seed(74)
+        encoder = TinyEncoder()
+        return TinyTeacherTask(config, encoder=encoder, teacher=TinyDINOAdapterTeacher(encoder))
+
+    checkpoint = tmp_path / "dinov2.ckpt"
+
+    class StopAfterTwoSteps(Callback):
+        def on_train_epoch_end(self, trainer, pl_module):
+            if trainer.global_step == 2:
+                # Match the normal epoch checkpoint callback rather than a
+                # final-save checkpoint after Lightning has advanced the epoch.
+                trainer.save_checkpoint(checkpoint)
+                trainer.should_stop = True
+
+    partial = make_task()
+    trainer = cpu_trainer(tmp_path / "partial", max_steps=6, callbacks=[StopAfterTwoSteps()])
+    trainer.fit(partial)
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    assert saved["training_spec"]["teacher_optimization"]["backbone_lr"] == 1e-4
+    assert saved["training_spec"]["teacher_model"] == config["model"]["teacher"]
+    assert saved["lr_schedulers"][0]["last_epoch"] == 2
+
+    changed = deepcopy(config)
+    changed["optimization"].update(lr=5e-3, backbone_lr=4e-4, warmup_fraction=0)
+    changed["model"]["teacher"]["adapter_channels"] = [16, 32, 64]
+    restored_recipe = resume_config(changed, checkpoint, "teacher")
+    assert restored_recipe["optimization"] == config["optimization"]
+    assert restored_recipe["model"]["teacher"] == config["model"]["teacher"]
+
+    class CaptureRestored(Callback):
+        def on_train_start(self, trainer, pl_module):
+            self.optimizer = deepcopy(trainer.optimizers[0].state_dict())
+            self.scheduler = deepcopy(trainer.lr_scheduler_configs[0].scheduler.state_dict())
+
+    capture = CaptureRestored()
+    encoder = TinyEncoder()
+    restored = TinyTeacherTask(restored_recipe, encoder=encoder, teacher=TinyDINOAdapterTeacher(encoder))
+    resumed = cpu_trainer(tmp_path / "restored", max_steps=6, callbacks=[capture])
+    resumed.fit(restored, ckpt_path=checkpoint)
+    assert capture.optimizer["param_groups"] == saved["optimizer_states"][0]["param_groups"]
+    assert capture.scheduler == saved["lr_schedulers"][0]
+    for key, state in saved["optimizer_states"][0]["state"].items():
+        for field, value in state.items():
+            torch.testing.assert_close(capture.optimizer["state"][key][field], value, atol=0, rtol=0)
+    assert resumed.global_step > saved["global_step"]
+    assert all(int(state["step"]) == resumed.global_step for state in resumed.optimizers[0].state.values())
+    assert all(torch.equal(value, restored.encoder.state_dict()[key])
+               for key, value in partial.encoder.state_dict().items())
+    for module in ("event_adapter", "backbone"):
+        assert all(not torch.equal(value, saved["state_dict"][f"teacher.{module}.{key}"])
+                   for key, value in getattr(restored.teacher, module).state_dict().items())
+    assert all(group["lr"] == pytest.approx(1e-6) for group in resumed.optimizers[0].param_groups)
+
+
+def test_dinov2_teacher_rejects_direct_resume_with_changed_learning_rate(tmp_path):
+    encoder = TinyEncoder()
+    task = TeacherTask(dinov2_recipe(tmp_path), encoder=encoder,
+                       teacher=TinyDINOAdapterTeacher(encoder))
+    checkpoint = {}
+    task.on_save_checkpoint(checkpoint)
+    task.config["optimization"]["backbone_lr"] *= 2
+    with pytest.raises(ValueError, match="Resume requires"):
+        task.on_load_checkpoint(checkpoint)
+
+
+def test_dinov2_teacher_recipe_preserves_rvt_protocol(tmp_path, monkeypatch):
+    monkeypatch.setenv("Work", str(tmp_path))
+    baseline = load_config("configs/teacher.yaml")
+    config = load_config("configs/teacher_dinov2.yaml")
+    assert config["data"] == baseline["data"]
+    assert config["teacher_loss"] == baseline["teacher_loss"]
+    assert config["runtime"] == baseline["runtime"]
+    assert config["model"]["teacher"] == dict(type="dinov2_adapter", adapter_channels=[64, 128, 256])
+    assert config["optimization"]["backbone_lr"] == 2e-5
+    assert {key: value for key, value in config["optimization"].items() if key != "backbone_lr"} == baseline["optimization"]
+
+
+@pytest.mark.parametrize("section,key,value,match", [
+    ("teacher", "type", "unknown", "model.teacher.type"),
+    ("teacher", "unknown", 1, "model.teacher only supports"),
+    ("teacher", "adapter_channels", [64, 128], "three positive integers"),
+    ("teacher", "adapter_channels", [64, 0, 256], "three positive integers"),
+    ("teacher", "adapter_channels", [64, True, 256], "three positive integers"),
+    ("optimization", "backbone_lr", None, "backbone_lr"),
+    ("optimization", "backbone_lr", 0, "backbone_lr"),
+    ("optimization", "backbone_lr", float("inf"), "backbone_lr"),
+    ("optimization", "lr", float("nan"), "optimization.lr"),
+    ("optimization", "lr", True, "optimization.lr"),
+    ("optimization", "min_lr", 3e-5, "min_lr"),
+    ("optimization", "min_lr", -1e-6, "min_lr"),
+    ("optimization", "warmup_fraction", 1.1, "warmup_fraction"),
+    ("optimization", "warmup_fraction", float("nan"), "warmup_fraction"),
+    ("model", "teacher", [], "model.teacher must be a mapping"),
+    ("model", "event", [], "model.event must be a mapping"),
+    ("model", "event", dict(enabled=False), "model.event.enabled"),
+])
+def test_dinov2_teacher_config_rejects_invalid_model_and_learning_rates(tmp_path, monkeypatch,
+                                                                     section, key, value, match):
+    monkeypatch.setenv("Work", str(tmp_path))
+    config = load_config("configs/teacher_dinov2.yaml")
+    target = config["model"]["teacher"] if section == "teacher" else config[section]
+    target[key] = value
+    path = tmp_path / "invalid.yaml"
+    path.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match=match):
+        load_config(path)
+
+
+def test_rvt_teacher_rejects_ignored_backbone_learning_rate(tmp_path, monkeypatch):
+    monkeypatch.setenv("Work", str(tmp_path))
+    config = load_config("configs/teacher.yaml")
+    config["optimization"]["backbone_lr"] = 2e-5
+    path = tmp_path / "invalid.yaml"
+    path.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="requires model.teacher.type"):
         load_config(path)

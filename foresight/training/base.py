@@ -157,9 +157,9 @@ class _ForecastTask(LightningModule):
                                     epoch=self.current_epoch, global_step=self.global_step,
                                     log_dir=getattr(self.logger, "log_dir", None))
 
-    def configure_optimizers(self):
+    def optimizer_parameter_groups(self):
+        """Allow stages to group trainable modules while sharing one scheduler."""
         options = self.config["optimization"]
-        betas = tuple(options.get("betas", (0.9, 0.95)))
         event_encoder = (getattr(self.forecaster, "event_encoder", None)
                          if self.stage == "predictor" else None)
         if self.stage == "predictor" and event_encoder is not None:
@@ -178,6 +178,12 @@ class _ForecastTask(LightningModule):
                           {"params": event_params, "lr": options.get("event_lr", 2e-4)}]
         else:
             groups = self.trainable_parameters()
+        return groups
+
+    def configure_optimizers(self):
+        options = self.config["optimization"]
+        betas = tuple(options.get("betas", (0.9, 0.95)))
+        groups = self.optimizer_parameter_groups()
         optimizer = torch.optim.AdamW(groups, lr=options["lr"], betas=betas,
                                       weight_decay=options["weight_decay"])
         schedule = options.get("scheduler", "cosine")

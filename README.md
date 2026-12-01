@@ -6,6 +6,8 @@
 
 本实验分支增加 [v3 固定滑窗 Event-to-DINO teacher](docs/teacher-v3.md)：独立训练中心 50 ms 事件教师和当前帧 DINO 检测头，随后用同一冻结检测头评测教师特征。
 
+`configs/teacher_dinov2.yaml` 用 Event patch adapter 和预训练 DINOv2 Transformer 替换 RVT teacher，并以较小学习率微调 Transformer。可复用已经完成训练的 detector checkpoint，保持检测头一致进行对比，见 [DINOv2 teacher 实验](docs/teacher-v3.md#dinov2-event-teacher-对照实验)。
+
 ## 安装、权重与数据
 
 在每台训练服务器设置 `Work`，指向存放数据、权重和训练产物的根目录。变量名区分大小写；以下示例沿用 Delta 的数据盘位置：

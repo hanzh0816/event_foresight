@@ -59,6 +59,11 @@ class EventDINOTeacher(nn.Module):
     @classmethod
     def from_architecture(cls, architecture, *, activation_checkpointing=False):
         """Rebuild the teacher before loading its tensor state_dict strictly."""
+        if architecture.get("model") == "dinov2-event-teacher-v3":
+            from .dinov2_teacher import DINOv2EventTeacher
+            return DINOv2EventTeacher.from_architecture(
+                architecture, activation_checkpointing=activation_checkpointing,
+            )
         if (set(architecture) != {"model", "image_size", "feature_space", "feature_dim", "event_encoder"}
                 or architecture["model"] != "event-dino-teacher-v3"
                 or architecture["feature_space"] != cls.feature_space
@@ -82,3 +87,28 @@ class EventDINOTeacher(nn.Module):
         else:
             features = self.event_encoder(clip)
         return features[:, 0]
+
+
+def build_teacher(config, *, encoder):
+    """Build an RVT teacher or initialize an event transformer from frozen DINO."""
+    options = config["model"].get("teacher", {})
+    kind = options.get("type", "rvt")
+    kwargs = dict(
+        image_size=config["data"]["image_size"],
+        event_options=config["model"].get("event", {}),
+        activation_checkpointing=config.get("optimization", {}).get("activation_checkpointing", True),
+    )
+    if kind == "rvt":
+        return EventDINOTeacher(**kwargs)
+    if kind == "dinov2_adapter":
+        from .dinov2_teacher import DINOv2EventTeacher
+        if encoder is None:
+            raise ValueError("DINOv2 event teacher training requires a pretrained encoder")
+        # Recipes can inherit RVT structural settings; only the shared event
+        # input geometry applies to the transformer adapter.
+        kwargs["event_options"] = {key: value for key, value in kwargs["event_options"].items()
+                                   if key in ("enabled", "in_channels", "input_size", "feature_dim", "output_stride")}
+        return DINOv2EventTeacher(
+            encoder=encoder, adapter_channels=options.get("adapter_channels", (64, 128, 256)), **kwargs,
+        )
+    raise ValueError(f"Unsupported teacher type: {kind}")

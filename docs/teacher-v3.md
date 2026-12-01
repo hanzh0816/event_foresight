@@ -106,3 +106,40 @@ CUDA_VISIBLE_DEVICES=3 python -m foresight.evaluate_teacher \
 报告包含整体与四个 phase 的 COCO AP/AP50/AP75、尺度 AP、样本和 GT 数，以及 sample-ID digest、teacher checkpoint epoch/global step、全图与活跃区 feature L1。Phase 0 的 anchor 就是当前关键帧，因而 persistence 在这一相位等于真实 RGB；主要隐藏帧诊断需分别查看 +50/+100/+150 ms。隐藏相位的 hybrid 使用之前的关键帧，不读取目标 RGB 作为静态补全。
 
 本实验尚未实现 Step 0 的 `预测 +200 ms 特征 → 线性插值` 世界模型基线，因此这些当前帧重建结果不单独证明连续时间 forecasting 增益。实际训练与评测是否完成，以实验目录内进程状态、完整 checkpoint 和最终指标文件为准。
+
+## DINOv2 Event teacher 对照实验
+
+`codex/event-teacher-dinov2` 从 RVT 实验提交 `ab0a79f` 开始，使用 `configs/teacher_dinov2.yaml` 检验预训练视觉骨干能否改善 Event 特征的检测保真度。原始 RVT teacher 的 test AP 为 3.52，同一冻结检测头在真实当前 RGB 上为 27.08，persistence 为 14.90；原始报告位于 Delta 的 `/data3/hzh/outputs/v3_teacher_20261130`。
+
+```mermaid
+flowchart LR
+    E["50 ms Event voxels<br/>20 × 512 × 1024"] --> A["可训练 Event patch adapter<br/>stride 4 → 2 → 2<br/>64 → 128 → 256 → 768"]
+    A --> P["32 × 64 patch tokens<br/>DINO position / CLS / registers"]
+    P --> V["预训练 DINOv2 ViT-B Transformer<br/>12 blocks + final LayerNorm<br/>小学习率微调"]
+    V --> Z["2048 × 768 Event features"]
+    R["当前 RGB"] --> D["独立冻结 DINOv2"]
+    D --> L["原有全图 + 活跃区域<br/>Smooth L1 + cosine"]
+    Z --> L
+    Z -. "训练后评测" .-> H["上一轮同一冻结 detector"]
+```
+
+Adapter 直接输出 patch tokens，所有 20 个极性/时间通道参与卷积。RGB patch embedding 被替换，DINO 的 position embedding、CLS/register tokens、12 层 attention/MLP 和 final LayerNorm 从同一官方 checkpoint 初始化并参与微调；未使用的 RGB patch embedding 和 mask token 不参与优化。监督分支另持有独立冻结的 DINO 参数，训练不改变目标特征空间。每个 Event 窗口独立，不读当前 RGB 或上一 RGB anchor 作为模型输入。
+
+训练继续使用 phase-zero 5 Hz 数据、中心 50 ms 窗口、20 epochs、原有全图与活跃区域损失、BF16、5% warmup 和 cosine schedule。Adapter 学习率为 `2e-4`，预训练 Transformer 学习率为 `2e-5`，逐 block activation checkpointing 限制显存。默认配置每卡 batch 为 8；多卡训练应相应减小每卡 batch，使 `每卡 batch × 卡数 × accumulation_steps` 保持为 8。两组学习率和完整架构随 checkpoint 保存。
+
+复用原 detector 的运行方式：
+
+```bash
+export Work=/data3/hzh
+python scripts/run_teacher_experiment.py \
+  --teacher-config configs/teacher_dinov2.yaml \
+  --detector-checkpoint "$Work/outputs/v3_teacher_20261130/detector/checkpoints/best.ckpt" \
+  --teacher-gpu 0 \
+  --output-dir "$Work/outputs/v3_teacher_dinov2_experiment"
+```
+
+此模式只训练新的 teacher。脚本核对复用 detector 的 best checkpoint 和同目录 last checkpoint，确认来源实验完成了 20 epochs；记录配置及 detector 文件 hash，恢复时拒绝更换这些输入。Teacher 完成后自动运行原有完整 val/test 四变体评测。多卡 teacher 使用逗号分隔的 GPU 列表，独立评测只使用列表中的第一张 GPU。
+
+主要比较新旧 `teacher_raw`、`teacher_active_anchor` 的 AP 和三个隐藏 phase 的 AP；同时核对样本 digest、GT 数、DINO 参照与 persistence。该实验同时引入预训练 Transformer 和更大的编码器，结果用于判断这一组合是否有效，单轮结果不单独分离参数量与预训练的贡献。
+
+2026-12-01 验证：CPU 全套测试 400 项通过，排除既有的 HDF5 spawn 测试；随后新增的隔离 CLI 回归通过。Delta 使用真实 DSEC、官方预训练权重完成 batch 8 的 BF16 前向/反向，确认全部可训练参数获得有限梯度且 RGB 监督权重不变；可训练参数为 87,065,984，三步探针最大 allocated 显存约 3.29 GiB。实际 Lightning 以四个数据 worker 完成三步训练、验证和 best/last 保存，再与旧 detector 完成 16 样本、四个相位、四个变体的评测接口检查。这些短运行不构成 AP 实验结果。正式 recipe 仍为单卡 batch 8、20 epochs、完整 train/val；GPU 0 启动后输出到 `/data3/hzh/outputs/v3_teacher_dinov2_20261201`，完成状态以该目录的 `status.json` 为准。

@@ -4,7 +4,10 @@ import argparse
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 import torch
@@ -54,8 +57,28 @@ class FakeProcess:
         return self.returncode
 
 
-def args(output, *, resume=False):
-    return argparse.Namespace(output_dir=output, teacher_gpu="3", detector_gpu="3", resume=resume)
+def args(output, *, resume=False, teacher_gpu="3", detector_gpu="3", teacher_config=None,
+         detector_checkpoint=None):
+    return argparse.Namespace(output_dir=output, teacher_gpu=teacher_gpu, detector_gpu=detector_gpu,
+                              teacher_config=teacher_config, detector_checkpoint=detector_checkpoint,
+                              resume=resume)
+
+
+def external_detector(output, *, completed=20):
+    from foresight.models.checkpoints import TRAINING_FORMAT
+    last = checkpoint(output, "detector", completed=completed)
+    saved = torch.load(last, weights_only=False)
+    saved.update(foresight_format=TRAINING_FORMAT,
+                 state_dict={"encoder.weight": torch.ones(2), "detector.weight": torch.ones(2)},
+                 input_spec={"task": "current_frame", "keyframe_stride": 4, "keyframe_phase": 0},
+                 detector_architecture={"feature_dim": 2}, encoder_architecture={"feature_dim": 2})
+    torch.save(saved, last)
+    # The selected best checkpoint legitimately precedes completed training.
+    saved["epoch"] = 13
+    saved["loops"]["fit_loop"]["epoch_progress"]["current"]["completed"] = 13
+    best = last.with_name("best.ckpt")
+    torch.save(saved, best)
+    return best
 
 
 def test_nonzero_training_exit_keeps_waiting_for_independent_job(tmp_path):
@@ -188,3 +211,147 @@ def test_evaluation_requires_full_four_phase_report(tmp_path):
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="all four"):
         experiment.check_evaluation(path, "val")
+
+
+def test_external_detector_requires_completed_last_but_allows_earlier_best(tmp_path):
+    best = external_detector(tmp_path, completed=19)
+    with pytest.raises(experiment.UnfinishedTraining, match="only 19 full epochs"):
+        experiment.external_detector_identity(best)
+    external_detector(tmp_path)
+    identity = experiment.external_detector_identity(best)
+    assert identity["checkpoint"]["epoch"] == 13
+    assert identity["completion_checkpoint"]["completed_epochs"] == 20
+    assert identity["sha256"] == experiment.file_sha256(best)
+    best.with_name("last.ckpt").unlink()
+    with pytest.raises(FileNotFoundError):
+        experiment.external_detector_identity(best)
+
+
+@pytest.mark.parametrize("change", ["format", "stage", "weights", "protocol", "recipe", "architecture",
+                                    "partial_validation", "wrong_validation_phase", "event_conditioned"])
+def test_external_detector_rejects_incompatible_or_partial_checkpoints(tmp_path, change):
+    best = external_detector(tmp_path)
+    for path in (best, best.with_name("last.ckpt")):
+        saved = torch.load(path, weights_only=False)
+        if change == "format":
+            saved["foresight_format"] = "old"
+        elif change == "stage":
+            saved["stage"] = "teacher"
+        elif change == "weights":
+            saved["state_dict"].pop("encoder.weight")
+        elif change == "protocol":
+            saved["input_spec"]["keyframe_phase"] = 1
+        elif change == "recipe":
+            saved["config"]["runtime"]["limit_train_batches"] = 1
+        elif change == "partial_validation":
+            saved["config"]["runtime"]["limit_val_batches"] = 0.5
+        elif change == "wrong_validation_phase":
+            saved["config"]["data"]["val_phases"] = [1]
+        elif change == "event_conditioned":
+            saved["config"]["model"] = {"event": {"enabled": True}}
+        else:
+            saved.pop("detector_architecture")
+        torch.save(saved, path)
+    with pytest.raises(ValueError):
+        experiment.external_detector_identity(best)
+
+
+def test_reuse_detector_trains_only_teacher_and_evaluates_on_first_gpu(tmp_path, monkeypatch):
+    detector = external_detector(tmp_path / "previous")
+    output = tmp_path / "experiment"
+    teacher_config = tmp_path / "new_teacher.yaml"
+    teacher_config.write_text(f"extends: {experiment.ROOT / 'configs/teacher.yaml'}\n")
+    calls = []
+
+    def launch(command, gpu, log):
+        assert command[command.index("--config") + 1] == str(teacher_config)
+        if command[2] == "foresight.train":
+            assert gpu == "3,5"
+            assert Path(command[command.index("--output-dir") + 1]).name == "teacher"
+            checkpoint(output, "teacher")
+            calls.append("teacher")
+        else:
+            assert gpu == "3"
+            assert calls[0] == "teacher"
+            assert command[command.index("--detector-checkpoint") + 1] == str(detector)
+            split = command[command.index("--split") + 1]
+            report(output, split)
+            calls.append(split)
+        return FakeProcess([0]), io.StringIO()
+
+    monkeypatch.setattr(experiment, "launch", launch)
+    options = args(output, teacher_config=teacher_config, teacher_gpu="3, 5", detector_gpu=None,
+                   detector_checkpoint=detector)
+    assert experiment.run(options) == 0
+    assert calls == ["teacher", "val", "test"]
+    state = json.loads((output / "status.json").read_text())
+    assert state["jobs"]["detector"]["reused"] is True
+    assert state["jobs"]["detector"]["path"] == str(detector)
+    assert state["jobs"]["evaluate_val"]["gpu"] == "3"
+    options.resume = True
+    assert experiment.run(options) == 0
+    assert calls == ["teacher", "val", "test"]
+
+
+@pytest.mark.parametrize("change", ["teacher_path", "teacher_contents", "inherited_contents",
+                                    "detector_path", "detector_weights", "detector_completion"])
+def test_resume_pins_teacher_config_and_reused_detector_identity(tmp_path, monkeypatch, change):
+    detector = external_detector(tmp_path / "previous")
+    config = tmp_path / "teacher.yaml"
+    parent = tmp_path / "base.yaml"
+    parent.write_text("stage: teacher\n")
+    config.write_text("extends: base.yaml\n")
+    inputs = {"teacher_config": experiment.config_identity(config),
+              "detector_checkpoint": experiment.external_detector_identity(detector)}
+    output = tmp_path / "experiment"
+    output.mkdir()
+    original_status = json.dumps({"status": "failed", "jobs": {}, "inputs": inputs})
+    (output / "status.json").write_text(original_status)
+    if change == "teacher_path":
+        replacement = tmp_path / "renamed.yaml"
+        replacement.write_text(config.read_text())
+        config = replacement
+    elif change == "teacher_contents":
+        config.write_text("extends: base.yaml\noptimization: {lr: 0.01}\n")
+    elif change == "inherited_contents":
+        parent.write_text("stage: teacher\noptimization: {lr: 0.01}\n")
+    elif change == "detector_path":
+        detector = external_detector(tmp_path / "another")
+    else:
+        changed_path = detector if change == "detector_weights" else detector.with_name("last.ckpt")
+        saved = torch.load(changed_path, weights_only=False)
+        saved["state_dict"]["detector.weight"].zero_()
+        torch.save(saved, changed_path)
+    monkeypatch.setattr(experiment, "launch", lambda *args: pytest.fail("changed inputs must not launch"))
+    with pytest.raises(ValueError, match="inputs changed"):
+        experiment.run(args(output, resume=True, teacher_config=config,
+                            detector_checkpoint=detector, detector_gpu=None))
+    assert (output / "status.json").read_text() == original_status
+
+
+def test_cli_detector_gpu_is_only_required_for_new_detector(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="detector-gpu is required"):
+        experiment.run(args(tmp_path / "new", detector_gpu=None))
+    captured = []
+    monkeypatch.setattr(experiment, "run", lambda options: captured.append(options) or 0)
+    assert experiment.main(["--output-dir", str(tmp_path), "--teacher-gpu", "3,5",
+                            "--detector-checkpoint", "previous/best.ckpt"]) == 0
+    assert captured[0].detector_gpu is None
+    assert captured[0].teacher_config == experiment.ROOT / "configs/teacher.yaml"
+
+
+def test_direct_script_resolves_project_without_pythonpath_or_working_directory(tmp_path):
+    detector = external_detector(tmp_path / "previous", completed=19)
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    # Isolated mode excludes cwd, user site and PYTHON* environment settings.
+    # An incomplete external checkpoint stops before any training is launched.
+    result = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), "--output-dir", str(tmp_path / "experiment"),
+         "--teacher-gpu", "3", "--detector-checkpoint", str(detector)],
+        cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode != 0
+    assert "UnfinishedTraining" in result.stderr
+    assert "only 19 full epochs completed" in result.stderr
+    assert "ModuleNotFoundError" not in result.stderr
