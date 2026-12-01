@@ -143,3 +143,38 @@ python scripts/run_teacher_experiment.py \
 主要比较新旧 `teacher_raw`、`teacher_active_anchor` 的 AP 和三个隐藏 phase 的 AP；同时核对样本 digest、GT 数、DINO 参照与 persistence。该实验同时引入预训练 Transformer 和更大的编码器，结果用于判断这一组合是否有效，单轮结果不单独分离参数量与预训练的贡献。
 
 2026-12-01 验证：CPU 全套测试 400 项通过，排除既有的 HDF5 spawn 测试；随后新增的隔离 CLI 回归通过。Delta 使用真实 DSEC、官方预训练权重完成 batch 8 的 BF16 前向/反向，确认全部可训练参数获得有限梯度且 RGB 监督权重不变；可训练参数为 87,065,984，三步探针最大 allocated 显存约 3.29 GiB。实际 Lightning 以四个数据 worker 完成三步训练、验证和 best/last 保存，再与旧 detector 完成 16 样本、四个相位、四个变体的评测接口检查。这些短运行不构成 AP 实验结果。正式 recipe 仍为单卡 batch 8、20 epochs、完整 train/val；GPU 0 启动后输出到 `/data3/hzh/outputs/v3_teacher_dinov2_20261201`，完成状态以该目录的 `status.json` 为准。
+
+## 固定双窗口时序教师
+
+`codex/event-teacher-temporal` 从 `6c28a50` 开始，配置为 `configs/teacher_temporal.yaml`。目标是增强 Event 教师在未见中间时刻的特征恢复能力。训练目标仍为同一冻结 DINOv2 ViT-B/14-reg4 的最后层 `32×64×768` 特征；教师不读取 RGB、RGB anchor、检测框或跨样本状态。
+
+每次查询时刻为 `t`，三个事件表示均从同一次最大窗口读取中构建：
+
+| 表示 | 固定窗口 | 分桶 | 用途 |
+| --- | --- | --- | --- |
+| 局部 query | `[t−25,t+25)` ms | 每极性 10 bins，20 通道 | 复用原 Event patch adapter，生成空间 query |
+| 精细时序 | `[t−25,t+25)` ms | 25 个 2 ms 时间片，各含负/正两通道 | 保留目标附近的时间顺序 |
+| 长窗时序 | `[t−100,t+100)` ms | 20 个 10 ms 时间片，各含负/正两通道 | 提供目标前后的运动和可见性上下文 |
+
+所有分支保持原有左事件相机坐标、`log1p` 计数和 `512×1024` 输入。时序分支的 batch 形状为 `[B,T,2,H,W]`，经过共享的逐时间片 CNN 后变为 `[B,T,2048,192]`，时间不折叠进输入通道。时间片添加以 100 ms 为单位的真实相对时间 Fourier 编码和尺度 embedding，再经两层非因果 temporal attention，融合前后以及不同尺度的信息。
+
+局部 query 对每个时间片预测空间采样偏移；四个 head 各取四个位置，默认偏移上限为四个 patch。采样 key/value 后，对全部时间片和采样点联合归一化 attention，再残差融合到 query。此模块学习跨时间的空间对应，不使用外部光流或运动标注。融合后的 token 进入预训练 DINOv2 的 12 个 Transformer blocks，得到目标时刻特征。
+
+逐时间片 CNN、时间注意力和可变形聚合使用分块及 activation checkpointing；可变形采样和 softmax 统计使用 FP32，其余训练使用 BF16。分块仅控制执行内存，不改变每个样本可访问的时间范围。空间 DINO backbone 全量微调，学习率 `2e-5`；局部 adapter 和所有新增时序模块学习率 `2e-4`。默认 batch 8、20 epochs、5% warmup、cosine 衰减；初始化来自官方 DINOv2，未加载前一轮 Event teacher 权重。
+
+损失仍为全图与事件活跃区域分别归一化的 `SmoothL1(beta=1) + 0.2×cosine distance`，activity 仍由局部 50 ms 原始事件计数定义。RGB 仅在 phase-zero 关键帧作为冻结特征监督，训练中 validation 也只使用 phase zero。窗口、分桶、时序布局与模型结构写入 checkpoint，恢复和评测会校验，避免相同张量形状掩盖不同物理时长。
+
+最大 200 ms 窗口必须完整，序列边界样本会比 50 ms 教师更少。与旧模型比较时应使用同一有效样本集合，不能直接把库存变化造成的差异归为模型收益。现有 COCO 指标、相位和检测头接口保持不变；评测脚本中的 RGB/persistence/hybrid 仅是独立参照，原始教师前向始终只接收 Event。
+
+单独启动教师训练：
+
+```bash
+export Work=/data3/hzh
+CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
+  --config configs/teacher_temporal.yaml \
+  --output-dir "$Work/outputs/v3_teacher_temporal_20261201/teacher"
+```
+
+`best.ckpt` 继续按 phase-zero 对齐损失选择，`last.ckpt` 用于恢复。训练完成后的检测体检可用原 `foresight.evaluate_teacher` 命令，改用本配置与新 teacher checkpoint，沿用 `/data3/hzh/outputs/v3_teacher_20261130/detector/checkpoints/best.ckpt`。完整 AP 收益需等待独立评测。
+
+2026-12-01 启动前验证：Delta 完整测试集 **475 passed**。真实 DSEC batch 8 的三步 BF16 前反向验证了所有可训练参数都有非零有限梯度，冻结 RGB 编码器逐参数保持不变；可训练参数 **88,229,344**，峰值 allocated 显存 **8.78 GiB**。实际 Lightning 使用四个 worker 完成三步训练、两批验证和 best/last 保存，随后将保存的 teacher 重载并接入原检测头，完成八样本、四相位、四变体的接口检查。短运行不用于判断最终 AP。正式任务仅训练教师，保留原检测头，训练结束后再独立评测。

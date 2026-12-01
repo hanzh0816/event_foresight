@@ -25,7 +25,7 @@ def input_spec(config, model):
     if tuple(data["image_size"]) != tuple(model.image_size):
         raise ValueError("Dataset image_size differs from the loaded DINO World model")
     if data.get("task") == "current_frame":
-        return {
+        spec = {
             "task": "current_frame", "image_size": list(data["image_size"]),
             "feature_space": model.feature_space,
             "preprocessing": "pil-bilinear-imagenet-mean-std",
@@ -39,6 +39,17 @@ def input_spec(config, model):
                        "coordinates": "left_distorted_event",
                        "activity_threshold": data.get("event_activity_threshold", 1)},
         }
+        if data.get("temporal_event_windows"):
+            spec["events"]["temporal"] = {
+                "windows": deepcopy(data["temporal_event_windows"]),
+                "layout": "time-polarity-height-width", "time_order": "oldest-to-newest",
+                "polarity_order": ["negative", "positive"],
+                "representation": "count-log1p", "alignment": "centered-half-open",
+                "coordinates": "left_distorted_event",
+                "input_size": list(spec["events"]["input_size"]),
+                "resize": "bilinear-align-corners-false",
+            }
+        return spec
     if hasattr(model, "history_length") and data.get("context_frames", 4) != model.history_length:
         raise ValueError("Dataset context_frames differs from the DINO World model")
     spec = {

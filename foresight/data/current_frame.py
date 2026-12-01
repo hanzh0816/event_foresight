@@ -2,9 +2,10 @@
 
 The phase is the original sequence frame index modulo four, never an index in
 a filtered/sliding inventory. Discontinuous four-frame blocks are excluded
-without changing later phases. Centered windows are half open [t-25 ms,t+25 ms).
-Incomplete boundary windows are excluded from both event and RGB-only datasets
-so their labeled evaluation inventories agree.
+without changing later phases. Centered windows are half open. The legacy
+50 ms histogram and activity mask are retained when optional temporal branches
+are enabled. Incomplete boundaries of the largest requested window are excluded
+from both event and RGB-only datasets so their evaluation inventories agree.
 """
 
 import os
@@ -15,7 +16,7 @@ import torch
 
 from .definitions import DEFAULT_SPLITS, HEIGHT, WIDTH, MissingDataError, require_int
 from .event_reader import EventStream, H5HandleCache
-from .events import COORDINATE_FRAME, events_to_voxel
+from .events import COORDINATE_FRAME, events_to_temporal_voxel, events_to_voxel
 from .reader import RGBSequenceReader
 from .rgb import _size, preprocess_rgb
 
@@ -56,8 +57,30 @@ def _phases(value):
     return tuple(int(phase) for phase in phases)
 
 
+def validate_temporal_event_windows(value):
+    """Normalize fixed centered branches without silently rounding bin times."""
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("temporal_event_windows must be a nonempty list of window mappings")
+    windows, names = [], set()
+    for spec in value:
+        if not isinstance(spec, dict) or set(spec) != {"name", "window_us", "bins"}:
+            raise ValueError("Each temporal event window must contain only name, window_us and bins")
+        name, window_us, bins = spec["name"], spec["window_us"], spec["bins"]
+        if not isinstance(name, str) or not name.isidentifier() or name in names:
+            raise ValueError("Temporal event window names must be unique nonempty identifiers")
+        require_int(window_us, "temporal event window_us", 2)
+        require_int(bins, "temporal event bins", 1)
+        if window_us % 2 or window_us % bins:
+            raise ValueError("Temporal window_us must be even and divisible by bins")
+        names.add(name)
+        windows.append(dict(name=name, window_us=int(window_us), bins=int(bins)))
+    return tuple(windows)
+
+
 class CurrentFrameDataset:
-    """One RGB target and optionally one independent centered event window.
+    """One RGB target and optional fixed, independent centered event windows.
 
     Feature-alignment data need no annotations and retain unlabeled keyframes.
     Detection data retain only targets with nondegenerate boxes, exactly as in
@@ -82,7 +105,7 @@ class CurrentFrameDataset:
                  include_anchor=False, sequences=None, sample_ids=None,
                  tolerance_us=1000, horizontal_flip_prob=0.0,
                  event_bins=10, event_size=(512, 1024), event_window_us=50000,
-                 event_activity_threshold=1):
+                 event_activity_threshold=1, temporal_event_windows=None):
         if split not in DEFAULT_SPLITS:
             raise ValueError(f"Unknown DSEC split: {split!r}")
         for name, value in (("include_events", include_events), ("require_labels", require_labels),
@@ -98,6 +121,9 @@ class CurrentFrameDataset:
         if type(event_window_us) is not int or event_window_us != self.event_window_us:
             raise ValueError("The centered-window teacher requires event_window_us=50000")
         require_int(event_activity_threshold, "event_activity_threshold", 1)
+        self.temporal_event_windows = validate_temporal_event_windows(temporal_event_windows)
+        self.inventory_event_window_us = max(
+            [self.event_window_us] + [spec["window_us"] for spec in self.temporal_event_windows or ()])
         if (type(horizontal_flip_prob) not in (int, float)
                 or not 0 <= horizontal_flip_prob <= 1):
             raise ValueError("horizontal_flip_prob must be in [0, 1]")
@@ -150,7 +176,7 @@ class CurrentFrameDataset:
 
     @property
     def metadata(self):
-        return dict(task="current_frame_detection" if self.require_labels else "event_to_dino_alignment",
+        metadata = dict(task="current_frame_detection" if self.require_labels else "event_to_dino_alignment",
                     split=self.split, keyframe_stride=self.keyframe_stride,
                     keyframe_phase=self.keyframe_phase, phases=list(self.phases),
                     frame_interval_us=self.frame_interval_us, event_window_us=self.event_window_us,
@@ -162,6 +188,13 @@ class CurrentFrameDataset:
                     skipped_boundary_sample_ids=list(self.skipped_boundary_sample_ids),
                     skipped_timing_sample_ids=list(self.skipped_timing_sample_ids),
                     timing_discontinuities=list(self.timing_discontinuities))
+        if self.temporal_event_windows is not None:
+            metadata.update(
+                temporal_event_windows=[dict(spec) for spec in self.temporal_event_windows],
+                temporal_event_layout="time,polarity,height,width",
+                temporal_event_polarities=["negative", "positive"],
+                inventory_event_window_us=self.inventory_event_window_us)
+        return metadata
 
     def reader(self, sequence):
         if sequence not in self.sequences:
@@ -223,7 +256,8 @@ class CurrentFrameDataset:
                             self.skipped_timing_sample_ids.append(f"{name}:{frame}")
                             continue
                         timestamp = int(timestamp)
-                        if timestamp - 25000 < available_start or timestamp + 25000 > available_end:
+                        half_window = self.inventory_event_window_us // 2
+                        if timestamp - half_window < available_start or timestamp + half_window > available_end:
                             self.skipped_boundary_sample_ids.append(f"{name}:{frame}")
                             continue
                         if self.require_labels and not len(reader.read_target(frame).boxes):
@@ -260,6 +294,13 @@ class CurrentFrameDataset:
                          event_start_us=timestamp - 25000, event_end_us=timestamp + 25000,
                          coordinate_frame=COORDINATE_FRAME, prediction_frames=0),
         }
+        if self.temporal_event_windows is not None:
+            sample["meta"]["temporal_event_windows"] = {
+                spec["name"]: dict(
+                    start_us=timestamp - spec["window_us"] // 2,
+                    end_us=timestamp + spec["window_us"] // 2,
+                    bins=spec["bins"], bin_width_us=spec["window_us"] // spec["bins"])
+                for spec in self.temporal_event_windows}
         if self.require_labels:
             target = reader.read_target(frame)
             xyxy = torch.from_numpy(target.boxes.copy()) / torch.tensor([WIDTH, HEIGHT, WIDTH, HEIGHT])
@@ -270,10 +311,19 @@ class CurrentFrameDataset:
             }
         if self.include_events:
             start, stop = timestamp - 25000, timestamp + 25000
+            half_window = self.inventory_event_window_us // 2
+            events = self._stream(name).read_events(timestamp - half_window, timestamp + half_window)
             sample["centered_events"], sample["event_activity"] = events_to_voxel(
-                self._stream(name).read_events(start, stop), start, stop, self.event_size,
+                events, start, stop, self.event_size,
                 bins=self.event_bins, grid_size=self.grid_size,
                 activity_threshold=self.event_activity_threshold)
+            if self.temporal_event_windows is not None:
+                sample["temporal_events"] = {}
+                for spec in self.temporal_event_windows:
+                    half_window = spec["window_us"] // 2
+                    sample["temporal_events"][spec["name"]] = events_to_temporal_voxel(
+                        events, timestamp - half_window, timestamp + half_window,
+                        self.event_size, bins=spec["bins"])
         if self.include_anchor:
             anchor = frame - phase
             sample["anchor_rgb"] = sample["current_rgb"] if anchor == frame else self._image(reader, anchor)
@@ -286,6 +336,9 @@ class CurrentFrameDataset:
                     sample[key] = sample[key].flip(-1)
             if "event_activity" in sample:
                 sample["event_activity"] = sample["event_activity"].reshape(*self.grid_size).flip(-1).flatten()
+            if "temporal_events" in sample:
+                sample["temporal_events"] = {
+                    name: voxel.flip(-1) for name, voxel in sample["temporal_events"].items()}
             if "target" in sample:
                 sample["target"]["boxes"][:, 0] = 1 - sample["target"]["boxes"][:, 0]
         return sample
@@ -320,7 +373,7 @@ def collate_current_frame(samples):
     if not samples:
         raise ValueError("Cannot collate an empty current-frame batch")
     batch = {"meta": [sample["meta"] for sample in samples]}
-    for key in ("current_rgb", "centered_events", "event_activity", "anchor_rgb", "target"):
+    for key in ("current_rgb", "centered_events", "event_activity", "temporal_events", "anchor_rgb", "target"):
         present = [key in sample for sample in samples]
         if any(present) and not all(present):
             raise ValueError(f"Cannot mix samples with and without {key}")
@@ -328,6 +381,17 @@ def collate_current_frame(samples):
             values = [sample[key] for sample in samples]
             if key == "target":
                 batch["targets"] = values
+            elif key == "temporal_events":
+                names = tuple(values[0])
+                if any(set(value) != set(names) for value in values):
+                    raise ValueError("Cannot mix temporal_events with different window names")
+                specs = [sample["meta"].get("temporal_event_windows") for sample in samples]
+                signature = lambda spec: None if spec is None else {
+                    name: (item["end_us"] - item["start_us"], item["bins"])
+                    for name, item in spec.items()}
+                if any(signature(spec) != signature(specs[0]) for spec in specs[1:]):
+                    raise ValueError("Cannot mix temporal_events with different window lengths or bins")
+                batch[key] = {name: torch.stack([value[name] for value in values]) for name in names}
             else:
                 batch[key] = torch.stack(values)
     return batch
@@ -348,6 +412,7 @@ def current_frame_dataset_from_config(config, split, *, include_events=True,
         event_bins=data.get("event_bins", 10), event_size=event.get("input_size", (512, 1024)),
         event_window_us=data.get("event_window_us", 50000),
         event_activity_threshold=data.get("event_activity_threshold", 1),
+        temporal_event_windows=data.get("temporal_event_windows"),
         horizontal_flip_prob=data.get("horizontal_flip_prob", 0.5) if split == "train" else 0.0,
     )
     kwargs.update(overrides)

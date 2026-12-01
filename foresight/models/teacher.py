@@ -59,6 +59,11 @@ class EventDINOTeacher(nn.Module):
     @classmethod
     def from_architecture(cls, architecture, *, activation_checkpointing=False):
         """Rebuild the teacher before loading its tensor state_dict strictly."""
+        if architecture.get("model") == "temporal-dinov2-event-teacher-v3":
+            from .temporal_teacher import TemporalDINOv2EventTeacher
+            return TemporalDINOv2EventTeacher.from_architecture(
+                architecture, activation_checkpointing=activation_checkpointing,
+            )
         if architecture.get("model") == "dinov2-event-teacher-v3":
             from .dinov2_teacher import DINOv2EventTeacher
             return DINOv2EventTeacher.from_architecture(
@@ -100,7 +105,7 @@ def build_teacher(config, *, encoder):
     )
     if kind == "rvt":
         return EventDINOTeacher(**kwargs)
-    if kind == "dinov2_adapter":
+    if kind in ("dinov2_adapter", "dinov2_temporal"):
         from .dinov2_teacher import DINOv2EventTeacher
         if encoder is None:
             raise ValueError("DINOv2 event teacher training requires a pretrained encoder")
@@ -108,7 +113,16 @@ def build_teacher(config, *, encoder):
         # input geometry applies to the transformer adapter.
         kwargs["event_options"] = {key: value for key, value in kwargs["event_options"].items()
                                    if key in ("enabled", "in_channels", "input_size", "feature_dim", "output_stride")}
-        return DINOv2EventTeacher(
+        teacher_class = DINOv2EventTeacher
+        if kind == "dinov2_temporal":
+            from .temporal_teacher import TemporalDINOv2EventTeacher
+            teacher_class = TemporalDINOv2EventTeacher
+            temporal = deepcopy(options.get("temporal_options", {}))
+            for window in config["data"]["temporal_event_windows"]:
+                temporal[f"{window['name']}_window_us"] = window["window_us"]
+                temporal[f"{window['name']}_bins"] = window["bins"]
+            kwargs["temporal_options"] = temporal
+        return teacher_class(
             encoder=encoder, adapter_channels=options.get("adapter_channels", (64, 128, 256)), **kwargs,
         )
     raise ValueError(f"Unsupported teacher type: {kind}")

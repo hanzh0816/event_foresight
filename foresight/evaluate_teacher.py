@@ -14,7 +14,7 @@ from .config import load_config, resolve_path
 from .data.current_frame import current_frame_dataset_from_config, collate_current_frame
 from .evaluation import FutureDetectionEvaluator
 from .models.checkpoints import (TRAINING_FORMAT, read_checkpoint, component_state,
-                                 load_shared_detector, validate_encoder)
+                                 input_spec, load_shared_detector, validate_encoder)
 from .models.encoder import DINOFeatureEncoder
 from .models.teacher import EventDINOTeacher
 from .models.detection.detector import postprocess
@@ -51,6 +51,28 @@ def load_models(config, teacher_checkpoint, detector_checkpoint, device):
                         ("activity_threshold", config["data"].get("event_activity_threshold", 1))):
         if spec["events"].get(key) != actual:
             raise ValueError(f"Teacher evaluation event {key} differs from training")
+    temporal = event_spec.get("temporal")
+    expected_temporal = input_spec(config, owner)["events"].get("temporal")
+    if temporal != expected_temporal:
+        raise ValueError("Teacher evaluation temporal event protocol differs from training")
+    is_temporal = teacher.architecture["model"] == "temporal-dinov2-event-teacher-v3"
+    if is_temporal != (temporal is not None):
+        raise ValueError("Teacher temporal architecture and input protocol differ")
+    if is_temporal:
+        configured = config["model"].get("teacher", {})
+        if configured.get("type") != "dinov2_temporal":
+            raise ValueError("Temporal evaluation requires model.teacher.type: dinov2_temporal")
+        if configured != saved.get("config", {}).get("model", {}).get("teacher"):
+            raise ValueError("Teacher evaluation temporal model configuration differs from training")
+        if saved.get("training_spec", {}).get("train_phases") != [0]:
+            raise ValueError("Temporal teacher checkpoint must use phase-zero 5 Hz training")
+        options = dict(configured.get("temporal_options", {}))
+        for window in temporal["windows"]:
+            options[f"{window['name']}_window_us"] = window["window_us"]
+            options[f"{window['name']}_bins"] = window["bins"]
+        actual = teacher.architecture["temporal_options"]
+        if any(actual.get(key) != value for key, value in options.items()):
+            raise ValueError("Teacher evaluation temporal model options differ from checkpoint")
     detector_saved = read_checkpoint(detector_checkpoint)
     detector_spec = detector_saved.get("input_spec", {})
     if (detector_spec.get("task") != "current_frame" or detector_spec.get("prediction_ms") != 0
@@ -111,10 +133,15 @@ def evaluate(config, teacher_checkpoint, detector_checkpoint, *, split="val", ou
         for batch_index, batch in enumerate(loader):
             for key in ("current_rgb", "anchor_rgb", "centered_events", "event_activity"):
                 batch[key] = batch[key].to(device, non_blocking=True)
+            temporal_events = batch.get("temporal_events")
+            if temporal_events is not None:
+                temporal_events = {key: value.to(device, non_blocking=True)
+                                   for key, value in temporal_events.items()}
             with torch.autocast("cuda", dtype=torch.bfloat16) if amp else nullcontext():
                 target = encoder(batch["current_rgb"])
                 anchor = encoder(batch["anchor_rgb"])
-                predicted = teacher(batch["centered_events"])
+                predicted = (teacher(batch["centered_events"], temporal_events)
+                             if temporal_events is not None else teacher(batch["centered_events"]))
                 mask = batch["event_activity"].unsqueeze(-1)
                 features = {"dino_current": target, "teacher_raw": predicted,
                             "anchor_persistence": anchor,

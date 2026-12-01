@@ -60,18 +60,29 @@ class TeacherTask(_ForecastTask):
         self.encoder.eval()
         return self
 
-    def forward(self, centered_events):
+    def forward(self, centered_events, temporal_events=None):
+        if self.config["model"].get("teacher", {}).get("type") == "dinov2_temporal":
+            return self.teacher(centered_events, temporal_events)
+        if temporal_events is not None:
+            raise ValueError("Temporal event inputs require a temporal teacher")
         return self.teacher(centered_events)
 
     def optimizer_parameter_groups(self):
-        if self.config["model"].get("teacher", {}).get("type", "rvt") != "dinov2_adapter":
+        kind = self.config["model"].get("teacher", {}).get("type", "rvt")
+        if kind not in ("dinov2_adapter", "dinov2_temporal"):
             return super().optimizer_parameter_groups()
         options = self.config["optimization"]
+        backbone = [p for p in self.teacher.backbone.parameters() if p.requires_grad]
+        backbone_ids = {id(parameter) for parameter in backbone}
+        # The temporal teacher adds time encoders, attention and query fusion
+        # outside event_adapter. Every new module uses the adapter learning rate.
+        adapter = ([p for p in self.teacher.parameters()
+                    if p.requires_grad and id(p) not in backbone_ids]
+                   if kind == "dinov2_temporal" else
+                   [p for p in self.teacher.event_adapter.parameters() if p.requires_grad])
         groups = [
-            {"name": "event_adapter", "lr": options["lr"],
-             "params": [p for p in self.teacher.event_adapter.parameters() if p.requires_grad]},
-            {"name": "dino_backbone", "lr": options["backbone_lr"],
-             "params": [p for p in self.teacher.backbone.parameters() if p.requires_grad]},
+            {"name": "event_adapter", "lr": options["lr"], "params": adapter},
+            {"name": "dino_backbone", "lr": options["backbone_lr"], "params": backbone},
         ]
         grouped_ids = [id(parameter) for group in groups for parameter in group["params"]]
         if (any(not group["params"] for group in groups)
@@ -83,7 +94,7 @@ class TeacherTask(_ForecastTask):
     def _training_spec(self):
         spec = super()._training_spec()
         teacher = self.config["model"].get("teacher", {})
-        if teacher.get("type", "rvt") == "dinov2_adapter":
+        if teacher.get("type", "rvt") in ("dinov2_adapter", "dinov2_temporal"):
             options = self.config["optimization"]
             spec["teacher_model"] = deepcopy(teacher)
             spec["teacher_optimization"] = {
@@ -100,7 +111,7 @@ class TeacherTask(_ForecastTask):
         # Finish target encoding before allocating the trainable activation graph.
         with torch.no_grad():
             target = self.encoder(batch["current_rgb"])
-        prediction = self(batch["centered_events"])
+        prediction = self(batch["centered_events"], batch.get("temporal_events"))
         return teacher_losses(prediction, target, batch["event_activity"], **self.loss_options)
 
     def training_step(self, batch, batch_idx):

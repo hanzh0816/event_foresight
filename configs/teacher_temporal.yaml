@@ -1,0 +1,20 @@
+# Pure Event teacher with fixed, bidirectional windows around each query time.
+extends: teacher_dinov2.yaml
+output_dir: $Work/outputs/v3_teacher_temporal/teacher
+data:
+  temporal_event_windows:
+    - {name: local, window_us: 50000, bins: 25}
+    - {name: context, window_us: 200000, bins: 20}
+model:
+  teacher:
+    type: dinov2_temporal
+    temporal_options:
+      temporal_dim: 192
+      temporal_heads: 4
+      temporal_depth: 2
+      temporal_adapter_channels: [24, 48, 96]
+      deformable_heads: 4
+      deformable_points: 4
+      max_offset_patches: 4.0
+      time_slice_chunk: 4
+      attention_site_chunk: 4096

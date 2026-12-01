@@ -64,6 +64,19 @@ def events_to_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins=10
     return voxel, activity
 
 
+def events_to_temporal_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins,
+                             sensor_size=(HEIGHT, WIDTH)):
+    """Return [time, polarity, height, width] log-count features.
+
+    Time is oldest to newest and polarity is negative then positive. Reuse
+    the legacy histogram and image resampling exactly; permuting its channel
+    layout does not allocate another full-resolution voxel tensor.
+    """
+    voxel, _ = events_to_voxel(events, start_us, end_us, event_size,
+                               bins=bins, sensor_size=sensor_size)
+    return voxel.reshape(2, bins, *voxel.shape[-2:]).permute(1, 0, 2, 3)
+
+
 def reverse_event_bins(voxels, bins=None):
     """Reverse temporal bins within each polarity, preserving all other axes."""
     if voxels.ndim < 3:

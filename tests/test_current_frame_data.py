@@ -14,6 +14,7 @@ from foresight.data.current_frame import (
 )
 from foresight.data.definitions import DEFAULT_SPLITS, MissingDataError
 from foresight.data.event_reader import EventStream
+from foresight.data.events import events_to_temporal_voxel, events_to_voxel
 from foresight.data.reader import RGBSequenceReader
 from foresight.evaluation.detection import FutureDetectionEvaluator, Prediction
 
@@ -369,3 +370,202 @@ def test_missing_stream_or_wrong_rgb_coordinate_plane_fails_clearly(current_fram
 def test_invalid_protocol_fails_before_io(tmp_path, kwargs):
     with pytest.raises(ValueError):
         small_dataset(tmp_path, **kwargs)
+
+
+TEMPORAL_WINDOWS = [
+    {"name": "local", "window_us": 50000, "bins": 25},
+    {"name": "context", "window_us": 200000, "bins": 20},
+]
+
+
+def test_temporal_voxel_has_explicit_oldest_first_negative_positive_axes():
+    start, stop = 1000000, 1050000
+    events = {
+        "t": np.array([start - 1, start, start, start, start + 2000, stop - 1, stop]),
+        "x": np.array([0, 0, 1, 1, 2, 2, 0]),
+        "y": np.array([0, 0, 0, 0, 1, 1, 0]),
+        "p": np.array([0, 0, 1, 1, 0, 1, 1]),
+    }
+    result = events_to_temporal_voxel(events, start, stop, (2, 3), bins=25, sensor_size=(2, 3))
+    expected = torch.zeros(25, 2, 2, 3)
+    expected[0, 0, 0, 0] = np.log1p(1)
+    expected[0, 1, 0, 1] = np.log1p(2)
+    expected[1, 0, 1, 2] = np.log1p(1)
+    expected[24, 1, 1, 2] = np.log1p(1)
+    torch.testing.assert_close(result, expected)
+    assert result.dtype == torch.float32
+    # Resizing and logarithmic counts retain the original sensor coordinates.
+    resized = events_to_temporal_voxel(events, start, stop, (4, 6), bins=25, sensor_size=(2, 3))
+    legacy, _ = events_to_voxel(events, start, stop, (4, 6), bins=25, sensor_size=(2, 3))
+    torch.testing.assert_close(resized, legacy.reshape(2, 25, 4, 6).permute(1, 0, 2, 3))
+
+
+def test_temporal_branches_read_maximum_window_once_and_preserve_legacy(current_frame_fixture, monkeypatch):
+    root, _, times, _ = current_frame_fixture
+    calls = []
+    original = EventStream.read_events
+
+    def record(self, start, stop):
+        calls.append((start, stop))
+        return original(self, start, stop)
+
+    with small_dataset(root, split="val", sample_ids=["seq:7"]) as dataset:
+        legacy = dataset[0]
+    monkeypatch.setattr(EventStream, "read_events", record)
+    with small_dataset(root, split="val", sample_ids=["seq:7"],
+                       temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
+        sample = dataset[0]
+        assert dataset.metadata["inventory_event_window_us"] == 200000
+        assert dataset.metadata["temporal_event_windows"] == TEMPORAL_WINDOWS
+        assert dataset.metadata["temporal_event_polarities"] == ["negative", "positive"]
+    assert calls == [(times[7] - 100000, times[7] + 100000)]
+    assert "anchor_rgb" not in sample
+    assert sample["temporal_events"]["local"].shape == (25, 2, 32, 64)
+    assert sample["temporal_events"]["context"].shape == (20, 2, 32, 64)
+    for key in ("current_rgb", "centered_events", "event_activity"):
+        torch.testing.assert_close(sample[key], legacy[key], rtol=0, atol=0)
+    assert sample["meta"]["phase"] == 3
+    assert sample["meta"]["temporal_event_windows"] == {
+        "local": {"start_us": times[7] - 25000, "end_us": times[7] + 25000,
+                  "bins": 25, "bin_width_us": 2000},
+        "context": {"start_us": times[7] - 100000, "end_us": times[7] + 100000,
+                    "bins": 20, "bin_width_us": 10000}}
+
+
+def test_temporal_inventory_uses_largest_window_including_rgb_only(current_frame_fixture, monkeypatch):
+    root = current_frame_fixture[0]
+    with small_dataset(root, split="val", temporal_event_windows=TEMPORAL_WINDOWS) as events:
+        assert events.sample_ids == [f"seq:{index}" for index in range(2, 15)]
+        assert events.skipped_boundary_sample_ids == ["seq:0", "seq:1", "seq:15", "seq:16"]
+        event_ids = events.sample_ids.copy()
+    def fail(*_):
+        raise AssertionError("RGB-only inventory must not read event arrays")
+    monkeypatch.setattr(EventStream, "read_events", fail)
+    with small_dataset(root, split="val", include_events=False,
+                       temporal_event_windows=TEMPORAL_WINDOWS) as rgb:
+        assert rgb.sample_ids == event_ids
+        assert "temporal_events" not in rgb[0]
+        assert "temporal_event_windows" in rgb[0]["meta"]
+        assert rgb.metadata["inventory_event_window_us"] == 200000
+    with small_dataset(root, split="val", include_events=False, require_labels=True,
+                       temporal_event_windows=TEMPORAL_WINDOWS) as labeled:
+        assert labeled.sample_ids == [f"seq:{index}" for index in range(2, 15) if index not in (4, 9)]
+
+
+def test_context_events_cannot_change_local_activity_or_local_features(current_frame_fixture):
+    root, path, times, _ = current_frame_fixture
+    # This fixture downsamples 480x640 to 32x64. Put isolated events next to
+    # bilinear sample centers so both their old and changed positions survive.
+    with h5py.File(path / "events/left/events.h5", "r+") as handle:
+        handle["events/x"][:] = 44
+        handle["events/y"][:] = 37
+    with small_dataset(root, temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
+        before = dataset[0]
+    assert before["centered_events"].count_nonzero() > 0
+    assert before["temporal_events"]["local"].count_nonzero() > 0
+    assert before["temporal_events"]["context"].count_nonzero() > 0
+    with h5py.File(path / "events/left/events.h5", "r+") as handle:
+        timestamps = handle["events/t"][:] + handle["t_offset"][()]
+        context_only = np.flatnonzero((timestamps >= times[4] - 100000) &
+                                     (timestamps < times[4] - 25000))
+        handle["events/x"][context_only] = 604
+        handle["events/p"][context_only] = 1
+    with small_dataset(root, temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
+        after = dataset[0]
+    assert after["temporal_events"]["context"].count_nonzero() > 0
+    for key in ("centered_events", "event_activity"):
+        torch.testing.assert_close(before[key], after[key], rtol=0, atol=0)
+    torch.testing.assert_close(before["temporal_events"]["local"], after["temporal_events"]["local"],
+                               rtol=0, atol=0)
+    assert not torch.equal(before["temporal_events"]["context"], after["temporal_events"]["context"])
+
+
+def test_temporal_teacher_reads_only_phase_zero_rgb_targets(current_frame_fixture, monkeypatch):
+    root, path, _, _ = current_frame_fixture
+    (path / "object_detections/left/tracks.npy").unlink()
+    decoded = []
+    original = RGBSequenceReader.read_image
+
+    def record(self, index):
+        decoded.append(index)
+        return original(self, index)
+
+    monkeypatch.setattr(RGBSequenceReader, "read_image", record)
+    with small_dataset(root, temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
+        for index in range(len(dataset)):
+            sample = dataset[index]
+            assert sample["meta"]["phase"] == 0
+            assert "anchor_rgb" not in sample and "target" not in sample
+    assert decoded == [4, 8, 12]
+
+
+def test_temporal_branches_share_flip_and_collate_stack(current_frame_fixture):
+    root = current_frame_fixture[0]
+    kwargs = dict(temporal_event_windows=TEMPORAL_WINDOWS, require_labels=True,
+                  split="val", sample_ids=["seq:6", "seq:7"])
+    with small_dataset(root, **kwargs) as dataset:
+        samples = [dataset[index] for index in range(2)]
+    with small_dataset(root, horizontal_flip_prob=1., **kwargs) as dataset:
+        flipped = dataset[0]
+    for name in ("local", "context"):
+        torch.testing.assert_close(flipped["temporal_events"][name],
+                                   samples[0]["temporal_events"][name].flip(-1))
+    batch = collate_current_frame(samples)
+    assert batch["temporal_events"]["local"].shape == (2, 25, 2, 32, 64)
+    assert batch["temporal_events"]["context"].shape == (2, 20, 2, 32, 64)
+    assert batch["centered_events"].shape == (2, 20, 32, 64)
+    assert batch["targets"][0] is samples[0]["target"]
+    with small_dataset(root, split="val", sample_ids=["seq:6"]) as dataset:
+        legacy = dataset[0]
+    with pytest.raises(ValueError, match="temporal_events"):
+        collate_current_frame([dict(samples[0], target=None), dict(legacy, target=None)])
+
+
+def test_collate_rejects_temporal_specs_that_have_same_shape_but_different_duration(current_frame_fixture):
+    root = current_frame_fixture[0]
+    with small_dataset(root, temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
+        original = dataset[0]
+    changed = [dict(spec) for spec in TEMPORAL_WINDOWS]
+    changed[1]["window_us"] = 100000
+    with small_dataset(root, temporal_event_windows=changed) as dataset:
+        shorter = dataset[0]
+    with pytest.raises(ValueError, match="lengths or bins"):
+        collate_current_frame([original, shorter])
+    shorter["temporal_events"]["renamed"] = shorter["temporal_events"].pop("context")
+    with pytest.raises(ValueError, match="window names"):
+        collate_current_frame([original, shorter])
+
+
+def test_temporal_factory_preserves_window_spec_and_legacy_default(current_frame_fixture):
+    config = {"data": {"root": str(current_frame_fixture[0]), "image_size": [28, 56],
+                       "temporal_event_windows": TEMPORAL_WINDOWS, "horizontal_flip_prob": 0.},
+              "model": {"event": {"input_size": [32, 64]}}}
+    with current_frame_dataset_from_config(config, "val") as dataset:
+        assert dataset.metadata["temporal_event_windows"] == TEMPORAL_WINDOWS
+        assert dataset.sample_ids[0] == "seq:2"
+    del config["data"]["temporal_event_windows"]
+    with current_frame_dataset_from_config(config, "val") as dataset:
+        assert "temporal_event_windows" not in dataset.metadata
+        assert "temporal_events" not in dataset[0]
+        assert dataset.sample_ids[0] == "seq:1"
+
+
+@pytest.mark.parametrize("windows", [
+    [], {}, True, "local", [{"name": "local", "window_us": 50000}],
+    [{"name": "local", "window_us": 50000, "bins": 25, "extra": True}],
+    [{"name": "", "window_us": 50000, "bins": 25}],
+    [{"name": True, "window_us": 50000, "bins": 25}],
+    [{"name": "not a name", "window_us": 50000, "bins": 25}],
+    [TEMPORAL_WINDOWS[0], TEMPORAL_WINDOWS[0]],
+    [{"name": "local", "window_us": True, "bins": 1}],
+    [{"name": "local", "window_us": 50000., "bins": 25}],
+    [{"name": "local", "window_us": 0, "bins": 1}],
+    [{"name": "local", "window_us": 50001, "bins": 3}],
+    [{"name": "local", "window_us": 50000, "bins": 3}],
+    [{"name": "local", "window_us": 50000, "bins": True}],
+    [{"name": "local", "window_us": 50000, "bins": 0}],
+    [{"name": "local", "window_us": 50000, "bins": 25.}],
+])
+def test_invalid_temporal_windows_fail_before_io(tmp_path, windows):
+    with pytest.raises(ValueError):
+        small_dataset(tmp_path, temporal_event_windows=windows)

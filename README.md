@@ -8,6 +8,8 @@
 
 `configs/teacher_dinov2.yaml` 用 Event patch adapter 和预训练 DINOv2 Transformer 替换 RVT teacher，并以较小学习率微调 Transformer。可复用已经完成训练的 detector checkpoint，保持检测头一致进行对比，见 [DINOv2 teacher 实验](docs/teacher-v3.md#dinov2-event-teacher-对照实验)。
 
+`configs/teacher_temporal.yaml` 增加固定 50 ms / 200 ms 双向 Event 上下文，保留独立时间轴，通过目标时刻的可变形注意力聚合运动信息，再进入 DINOv2。教师只读 Event，RGB 仅提供冻结的训练目标；详见 [时序教师](docs/teacher-v3.md#固定双窗口时序教师)。
+
 ## 安装、权重与数据
 
 在每台训练服务器设置 `Work`，指向存放数据、权重和训练产物的根目录。变量名区分大小写；以下示例沿用 Delta 的数据盘位置：

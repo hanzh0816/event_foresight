@@ -140,20 +140,55 @@ def load_config(filename, _seen=None):
     teacher = model.get("teacher", {})
     if not isinstance(teacher, dict):
         raise ValueError("model.teacher must be a mapping")
-    if teacher.keys() - {"type", "adapter_channels"}:
-        raise ValueError("model.teacher only supports type and adapter_channels")
+    if teacher.keys() - {"type", "adapter_channels", "temporal_options"}:
+        raise ValueError("model.teacher only supports type, adapter_channels and temporal_options")
     teacher_type = teacher.get("type", "rvt")
-    if teacher_type not in ("rvt", "dinov2_adapter"):
-        raise ValueError("model.teacher.type must be rvt or dinov2_adapter")
+    if teacher_type not in ("rvt", "dinov2_adapter", "dinov2_temporal"):
+        raise ValueError("model.teacher.type must be rvt, dinov2_adapter or dinov2_temporal")
     if teacher and config.get("stage") != "teacher":
         raise ValueError("model.teacher is reserved for teacher training")
     if "adapter_channels" in teacher:
         channels = teacher["adapter_channels"]
-        if (teacher_type != "dinov2_adapter" or not isinstance(channels, (list, tuple))
+        if (teacher_type not in ("dinov2_adapter", "dinov2_temporal") or not isinstance(channels, (list, tuple))
                 or len(channels) != 3 or any(type(value) is not int or value < 1 for value in channels)):
-            raise ValueError("model.teacher.adapter_channels requires dinov2_adapter and three positive integers")
+            raise ValueError("model.teacher.adapter_channels requires a DINOv2 teacher and three positive integers")
+    if teacher_type == "dinov2_temporal":
+        from .data.current_frame import validate_temporal_event_windows
+        windows = validate_temporal_event_windows(data.get("temporal_event_windows"))
+        if not windows or {window["name"] for window in windows} != {"local", "context"}:
+            raise ValueError("Temporal teacher requires local and context temporal_event_windows")
+        by_name = {window["name"]: window for window in windows}
+        if by_name["context"]["window_us"] < by_name["local"]["window_us"]:
+            raise ValueError("Temporal context window must cover the local window")
+        data.setdefault("train_phases", [0])
+        data.setdefault("val_phases", [0])
+        if data["val_phases"] != [0]:
+            raise ValueError("Temporal teacher validation selects checkpoints only on phase-0 5 Hz RGB")
+        data["temporal_event_windows"] = list(windows)
+        temporal = teacher.get("temporal_options", {})
+        allowed = {"temporal_dim", "temporal_heads", "temporal_depth", "temporal_adapter_channels",
+                   "deformable_heads", "deformable_points", "max_offset_patches",
+                   "time_slice_chunk", "attention_site_chunk"}
+        if not isinstance(temporal, dict) or temporal.keys() - allowed:
+            raise ValueError("model.teacher.temporal_options has unsupported fields")
+        for key in allowed - {"temporal_adapter_channels", "max_offset_patches"}:
+            if key in temporal and (type(temporal[key]) is not int or temporal[key] < 1):
+                raise ValueError(f"model.teacher.temporal_options.{key} must be a positive integer")
+        if "temporal_adapter_channels" in temporal:
+            channels = temporal["temporal_adapter_channels"]
+            if (not isinstance(channels, (list, tuple)) or len(channels) != 3
+                    or any(type(value) is not int or value < 1 for value in channels)):
+                raise ValueError("temporal_adapter_channels must contain three positive integers")
+        offset = temporal.get("max_offset_patches", 4.)
+        if type(offset) not in (int, float) or not math.isfinite(offset) or offset <= 0:
+            raise ValueError("max_offset_patches must be a finite positive number")
+        dim = temporal.get("temporal_dim", 192)
+        if any(dim % temporal.get(key, 4) for key in ("temporal_heads", "deformable_heads")):
+            raise ValueError("temporal_dim must be divisible by temporal and deformable heads")
+    elif "temporal_options" in teacher or data.get("temporal_event_windows") is not None:
+        raise ValueError("Temporal options and windows require model.teacher.type: dinov2_temporal")
     options = config["optimization"]
-    if teacher_type == "dinov2_adapter":
+    if teacher_type in ("dinov2_adapter", "dinov2_temporal"):
         if not isinstance(model.get("event", {}), dict):
             raise ValueError("model.event must be a mapping")
         if not model.get("event", {}).get("enabled", False):
@@ -170,7 +205,7 @@ def load_config(filename, _seen=None):
         if type(warmup) not in (int, float) or not math.isfinite(warmup) or not 0 <= warmup <= 1:
             raise ValueError("optimization.warmup_fraction must be a finite number in [0,1]")
     elif "backbone_lr" in options:
-        raise ValueError("optimization.backbone_lr requires model.teacher.type: dinov2_adapter")
+        raise ValueError("optimization.backbone_lr requires model.teacher.type: dinov2_adapter or dinov2_temporal")
     if runtime["precision"] not in ("bf16-mixed", "32-true"):
         raise ValueError("precision must be bf16-mixed or 32-true")
     for container, keys in ((data, ("root",)),
