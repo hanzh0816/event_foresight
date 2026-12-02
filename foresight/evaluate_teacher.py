@@ -39,7 +39,7 @@ def load_models(config, teacher_checkpoint, detector_checkpoint, device):
     if spec.get("task") != "current_frame" or spec.get("events", {}).get("alignment") != "centered-half-open":
         raise ValueError("Teacher checkpoint does not use the centered-window protocol")
     if spec.get("keyframe_stride") != 4 or spec.get("keyframe_phase") != 0:
-        raise ValueError("Teacher checkpoint does not use the fixed phase-zero 5 Hz protocol")
+        raise ValueError("Teacher checkpoint does not use the fixed four-phase evaluation grouping")
     event_spec = spec["events"]
     if (event_spec.get("coordinates") != "left_distorted_event"
             or event_spec.get("representation") != "polarity-major-count-log1p"
@@ -64,8 +64,6 @@ def load_models(config, teacher_checkpoint, detector_checkpoint, device):
             raise ValueError("Temporal evaluation requires model.teacher.type: dinov2_temporal")
         if configured != saved.get("config", {}).get("model", {}).get("teacher"):
             raise ValueError("Teacher evaluation temporal model configuration differs from training")
-        if saved.get("training_spec", {}).get("train_phases") != [0]:
-            raise ValueError("Temporal teacher checkpoint must use phase-zero 5 Hz training")
         options = dict(configured.get("temporal_options", {}))
         for window in temporal["windows"]:
             options[f"{window['name']}_window_us"] = window["window_us"]
@@ -76,9 +74,8 @@ def load_models(config, teacher_checkpoint, detector_checkpoint, device):
     detector_saved = read_checkpoint(detector_checkpoint)
     detector_spec = detector_saved.get("input_spec", {})
     if (detector_spec.get("task") != "current_frame" or detector_spec.get("prediction_ms") != 0
-            or detector_spec.get("keyframe_stride") != 4 or detector_spec.get("keyframe_phase") != 0
-            or detector_saved.get("training_spec", {}).get("train_phases") != [0]):
-        raise ValueError("Detector checkpoint must come from current-frame phase-zero 5 Hz training")
+            or detector_spec.get("keyframe_stride") != 4 or detector_spec.get("keyframe_phase") != 0):
+        raise ValueError("Detector checkpoint must use current-frame four-phase evaluation grouping")
     detector = load_shared_detector(detector_checkpoint, owner)
     models = [model.to(device).eval().requires_grad_(False) for model in (encoder, teacher, detector)]
     return (*models, saved)

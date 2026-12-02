@@ -146,7 +146,7 @@ class TeacherTask(_ForecastTask):
             "metrics": {key: value / count for key, value in zip(names, values[:-1])},
             "metadata": {"stage": self.stage, "split": "val", "num_samples": count,
                          "input_spec": self.input_spec,
-                         "phases": self.config["data"].get("val_phases", [0]),
+                         "phases": self.config["data"].get("val_phases", [0, 1, 2, 3]),
                          "feature_source": "centered_events_to_current_dino"},
         }
         self._log_validation_report()

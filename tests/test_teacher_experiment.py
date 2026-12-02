@@ -19,13 +19,14 @@ experiment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(experiment)
 
 
-def checkpoint(output, stage, *, epoch=19, completed=20, budget=20):
+def checkpoint(output, stage, *, epoch=19, completed=20, budget=20, phases=(0, 1, 2, 3)):
     directory = output / stage / "checkpoints"
     directory.mkdir(parents=True, exist_ok=True)
     saved = {"stage": stage, "epoch": epoch, "global_step": 10,
              "config": {"optimization": {"epochs": budget, "max_steps": -1},
                         "runtime": {"limit_train_batches": 1.0},
-                        "data": {"task": "current_frame", "train_phases": [0]}},
+                        "data": {"task": "current_frame", "train_phases": list(phases),
+                                 "val_phases": list(phases)}},
              "loops": {"fit_loop": {"epoch_progress": {"current": {"completed": completed}}}}}
     for name in ("last", "best"):
         torch.save(saved, directory / f"{name}.ckpt")
@@ -64,9 +65,9 @@ def args(output, *, resume=False, teacher_gpu="3", detector_gpu="3", teacher_con
                               resume=resume)
 
 
-def external_detector(output, *, completed=20):
+def external_detector(output, *, completed=20, phases=(0,)):
     from foresight.models.checkpoints import TRAINING_FORMAT
-    last = checkpoint(output, "detector", completed=completed)
+    last = checkpoint(output, "detector", completed=completed, phases=phases)
     saved = torch.load(last, weights_only=False)
     saved.update(foresight_format=TRAINING_FORMAT,
                  state_dict={"encoder.weight": torch.ones(2), "detector.weight": torch.ones(2)},
@@ -116,7 +117,6 @@ def test_zero_exit_requires_complete_twentieth_epoch(tmp_path):
     {"runtime": {"limit_train_batches": 1}},
     {"runtime": {"limit_train_batches": 0.5}},
     {"data": {"task": "forecast", "train_phases": [0]}},
-    {"data": {"task": "current_frame", "train_phases": [0, 1, 2, 3]}},
 ])
 def test_formal_checkpoint_rejects_partial_batches_and_wrong_data_protocol(tmp_path, changed):
     path = checkpoint(tmp_path, "teacher")
@@ -213,11 +213,12 @@ def test_evaluation_requires_full_four_phase_report(tmp_path):
         experiment.check_evaluation(path, "val")
 
 
-def test_external_detector_requires_completed_last_but_allows_earlier_best(tmp_path):
-    best = external_detector(tmp_path, completed=19)
+@pytest.mark.parametrize("phases", [(0,), (0, 1, 2, 3)])
+def test_external_detector_requires_completed_last_but_allows_earlier_best(tmp_path, phases):
+    best = external_detector(tmp_path, completed=19, phases=phases)
     with pytest.raises(experiment.UnfinishedTraining, match="only 19 full epochs"):
         experiment.external_detector_identity(best)
-    external_detector(tmp_path)
+    external_detector(tmp_path, phases=phases)
     identity = experiment.external_detector_identity(best)
     assert identity["checkpoint"]["epoch"] == 13
     assert identity["completion_checkpoint"]["completed_epochs"] == 20
@@ -228,7 +229,7 @@ def test_external_detector_requires_completed_last_but_allows_earlier_best(tmp_p
 
 
 @pytest.mark.parametrize("change", ["format", "stage", "weights", "protocol", "recipe", "architecture",
-                                    "partial_validation", "wrong_validation_phase", "event_conditioned"])
+                                    "partial_validation", "event_conditioned"])
 def test_external_detector_rejects_incompatible_or_partial_checkpoints(tmp_path, change):
     best = external_detector(tmp_path)
     for path in (best, best.with_name("last.ckpt")):
@@ -245,8 +246,6 @@ def test_external_detector_rejects_incompatible_or_partial_checkpoints(tmp_path,
             saved["config"]["runtime"]["limit_train_batches"] = 1
         elif change == "partial_validation":
             saved["config"]["runtime"]["limit_val_batches"] = 0.5
-        elif change == "wrong_validation_phase":
-            saved["config"]["data"]["val_phases"] = [1]
         elif change == "event_conditioned":
             saved["config"]["model"] = {"event": {"enabled": True}}
         else:

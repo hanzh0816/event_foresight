@@ -1,6 +1,6 @@
 # Keep the RVT teacher's data, alignment loss and budget; replace its encoder.
 extends: teacher.yaml
-output_dir: $Work/outputs/v3_teacher_dinov2/teacher
+output_dir: $Work/outputs/v3_teacher_dinov2_20hz/teacher
 model:
   teacher:
     type: dinov2_adapter

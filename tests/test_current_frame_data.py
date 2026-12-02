@@ -1,4 +1,4 @@
-"""5 Hz phase isolation, centered alignment and paired current-frame metrics."""
+"""20 Hz supervision, centered alignment and paired current-frame metrics."""
 
 from io import BytesIO
 import pickle
@@ -61,25 +61,27 @@ def small_dataset(root, **kwargs):
     return CurrentFrameDataset(root, image_size=(28, 56), event_size=(32, 64), **kwargs)
 
 
-def test_teacher_uses_original_phase_zero_without_forecasting_history_or_label_gate(current_frame_fixture):
+@pytest.mark.parametrize("split", ["train", "val"])
+def test_teacher_uses_all_original_frames_without_forecasting_history_or_label_gate(current_frame_fixture, split):
     root, path, times, _ = current_frame_fixture
     (path / "object_detections/left/tracks.npy").unlink()
-    with small_dataset(root) as dataset:
-        assert dataset.windows == [("seq", index) for index in (4, 8, 12)]
-        assert dataset.sample_ids == ["seq:4", "seq:8", "seq:12"]
+    with small_dataset(root, split=split) as dataset:
+        assert dataset.windows == [("seq", index) for index in range(1, 16)]
+        assert dataset.sample_ids == [f"seq:{index}" for index in range(1, 16)]
         assert dataset.skipped_boundary_sample_ids == ["seq:0", "seq:16"]
         assert dataset.metadata["keyframe_stride"] == 4
         assert dataset.metadata["keyframe_phase"] == 0
-        assert dataset.metadata["full_inventory_size"] == 3
+        assert dataset.metadata["full_inventory_size"] == 15
+        assert dataset.metadata["phases"] == [0, 1, 2, 3]
         sample = dataset[0]
         assert "target" not in sample and "anchor_rgb" not in sample
         assert sample["current_rgb"].shape == (3, 28, 56)
         assert sample["centered_events"].shape == (20, 32, 64)
         assert sample["event_activity"].shape == (8,)
-        assert sample["meta"]["target_index"] == 4
-        assert sample["meta"]["target_timestamp_us"] == times[4]
-        assert sample["meta"]["target_id"] == "seq/000004"
-        assert sample["meta"]["phase"] == 0
+        assert sample["meta"]["target_index"] == 1
+        assert sample["meta"]["target_timestamp_us"] == times[1]
+        assert sample["meta"]["target_id"] == "seq/000001"
+        assert sample["meta"]["phase"] == 1
         with pytest.raises(ValueError, match="ground truth"):
             list(dataset.ground_truth())
 
@@ -99,16 +101,16 @@ def test_detection_uses_labeled_subset_but_rgb_only_skips_all_voxel_reads(curren
     monkeypatch.setattr(RGBSequenceReader, "read_image", record)
     monkeypatch.setattr(EventStream, "read_events", fail)
     with small_dataset(root, include_events=False, require_labels=True) as dataset:
-        assert dataset.sample_ids == ["seq:8", "seq:12"]
+        assert dataset.sample_ids == [f"seq:{index}" for index in range(1, 16) if index not in (4, 9)]
         sample = dataset[0]
-        assert calls == [8]
+        assert calls == [1]
         assert "centered_events" not in sample and "event_activity" not in sample
         assert sample["target"]["labels"].tolist() == [2]
         torch.testing.assert_close(sample["target"]["boxes"],
                                    torch.tensor([[25/640, 40/480, 30/640, 40/480]]))
 
 
-def test_hidden_frames_are_not_decoded_by_teacher_training(current_frame_fixture, monkeypatch):
+def test_all_training_phases_decode_their_own_rgb_target(current_frame_fixture, monkeypatch):
     root = current_frame_fixture[0]
     calls = []
     original = RGBSequenceReader.read_image
@@ -121,7 +123,7 @@ def test_hidden_frames_are_not_decoded_by_teacher_training(current_frame_fixture
     with small_dataset(root) as dataset:
         for index in range(len(dataset)):
             dataset[index]
-    assert calls == [4, 8, 12]
+    assert calls == list(range(1, 16))
 
 
 def test_centered_events_include_post_target_half_but_exclude_right_endpoint(current_frame_fixture, monkeypatch):
@@ -135,7 +137,7 @@ def test_centered_events_include_post_target_half_but_exclude_right_endpoint(cur
         return events
 
     monkeypatch.setattr(EventStream, "read_events", record)
-    with small_dataset(root) as dataset:
+    with small_dataset(root, sample_ids=["seq:4"]) as dataset:
         sample = dataset[0]
     start, stop, observed = intervals[0]
     assert start == times[4] - 25000 and stop == times[4] + 25000
@@ -147,14 +149,14 @@ def test_centered_events_include_post_target_half_but_exclude_right_endpoint(cur
 
 def test_changes_outside_centered_window_do_not_affect_sample(current_frame_fixture):
     root, path, times, _ = current_frame_fixture
-    with small_dataset(root) as dataset:
+    with small_dataset(root, sample_ids=["seq:4"]) as dataset:
         before = dataset[0]
     with h5py.File(path / "events/left/events.h5", "r+") as handle:
         times_abs = handle["events/t"][:] + handle["t_offset"][()]
         outside = np.flatnonzero((times_abs < times[4] - 25000) | (times_abs >= times[4] + 25000))
         handle["events/x"][outside] = 600
         handle["events/p"][outside] = 1
-    with small_dataset(root) as dataset:
+    with small_dataset(root, sample_ids=["seq:4"]) as dataset:
         after = dataset[0]
     torch.testing.assert_close(before["centered_events"], after["centered_events"], rtol=0, atol=0)
     assert torch.equal(before["event_activity"], after["event_activity"])
@@ -189,7 +191,7 @@ def test_optional_anchor_is_previous_global_keyframe_not_previous_inventory_entr
         assert sample["meta"]["anchor_timestamp_us"] == times[4]
         assert not torch.equal(sample["anchor_rgb"], sample["current_rgb"])
     calls.clear()
-    with small_dataset(root, include_anchor=True) as dataset:
+    with small_dataset(root, include_anchor=True, sample_ids=["seq:4"]) as dataset:
         sample = dataset[0]
         assert calls == [4]
         torch.testing.assert_close(sample["anchor_rgb"], sample["current_rgb"])
@@ -271,8 +273,10 @@ def test_discontinuous_blocks_are_excluded_without_rephasing_later_frames(curren
     times[7:] += difference
     np.savetxt(path / "images/timestamps.txt", times, fmt="%d")
     with small_dataset(root) as dataset:
-        assert dataset.sample_ids == ["seq:8", "seq:12"]
-        assert dataset.skipped_timing_sample_ids == ["seq:4"]
+        assert dataset.sample_ids == [f"seq:{index}" for index in range(1, 16)
+                                      if index not in (4, 5, 6, 7)
+                                      and times[index] + 25000 <= times[0] + 800000]
+        assert dataset.skipped_timing_sample_ids == [f"seq:{index}" for index in (4, 5, 6, 7)]
         assert dataset.metadata["timing_discontinuities"] == [
             {"sequence": "seq", "start_index": 6, "end_index": 7, "interval_us": 50000 + difference}]
     with small_dataset(root, split="val") as dataset:
@@ -305,7 +309,7 @@ def test_timestamp_tolerance_does_not_change_global_frame_phase(current_frame_fi
     times[7:] += 1000
     np.savetxt(path / "images/timestamps.txt", times, fmt="%d")
     with small_dataset(root) as dataset:
-        assert dataset.sample_ids == ["seq:4", "seq:8", "seq:12"]
+        assert dataset.sample_ids == [f"seq:{index}" for index in range(1, 16)]
     with small_dataset(root, split="val", sample_ids=["seq:7"]) as dataset:
         assert dataset[0]["meta"]["actual_phase_offset_ms"] == 151.0
         assert dataset[0]["meta"]["phase_offset_ms"] == 150
@@ -314,10 +318,10 @@ def test_timestamp_tolerance_does_not_change_global_frame_phase(current_frame_fi
 def test_selection_preserves_explicit_order_and_phase_identity(current_frame_fixture):
     root = current_frame_fixture[0]
     with small_dataset(root, sample_ids=["seq:12", "seq:4"]) as dataset:
-        assert dataset.source_indices == [2, 0]
+        assert dataset.source_indices == [11, 3]
         assert dataset.sample_ids == ["seq:12", "seq:4"]
         assert dataset[0]["meta"]["target_index"] == 12
-    for selection in (["seq:4", "seq:4"], ["seq:3"], "seq:4"):
+    for selection in (["seq:4", "seq:4"], ["seq:0"], "seq:4"):
         with pytest.raises(ValueError):
             small_dataset(root, sample_ids=selection)
 
@@ -325,10 +329,10 @@ def test_selection_preserves_explicit_order_and_phase_identity(current_frame_fix
 def test_factory_uses_split_phases_and_ignores_forecasting_history_constraints(current_frame_fixture):
     config = {"data": {"root": str(current_frame_fixture[0]), "image_size": [28, 56],
                        "sample_history_frames": 40, "context_frames": 4,
-                       "train_phases": [0], "val_phases": [0], "horizontal_flip_prob": 1.},
+                       "train_phases": [0, 1, 2, 3], "val_phases": [0], "horizontal_flip_prob": 1.},
               "model": {"event": {"input_size": [32, 64]}}}
     with current_frame_dataset_from_config(config, "train") as dataset:
-        assert dataset.sample_ids == ["seq:4", "seq:8", "seq:12"]
+        assert dataset.sample_ids == [f"seq:{index}" for index in range(1, 16)]
         assert dataset[0]["meta"]["horizontal_flipped"]
     with current_frame_dataset_from_config(config, "val") as dataset:
         assert dataset.phases == (0,)
@@ -347,12 +351,13 @@ def test_test_split_reads_test_directory(current_frame_fixture):
         with dataset.reader("seq") as reader:
             assert reader.path == path
         assert len(dataset) == 13
+        assert dataset.phases == (0, 1, 2, 3)
 
 
 def test_missing_stream_or_wrong_rgb_coordinate_plane_fails_clearly(current_frame_fixture):
     root, path, _, _ = current_frame_fixture
     Image.new("RGB", (1440, 1080)).save(path / "images/left/distorted/000004.png")
-    with small_dataset(root) as dataset:
+    with small_dataset(root, sample_ids=["seq:4"]) as dataset:
         with pytest.raises(MissingDataError, match="remapped RGB"):
             dataset[0]
     (path / "events/left/events.h5").unlink()
@@ -361,7 +366,7 @@ def test_missing_stream_or_wrong_rgb_coordinate_plane_fails_clearly(current_fram
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"phases": [1]}, {"phases": [0, 1]}, {"phases": []}, {"phases": [0, 0]},
+    {"phases": []}, {"phases": [0, 0]},
     {"phases": [4]}, {"phases": [True]}, {"phases": "0"}, {"phases": 0},
     {"include_events": 1}, {"require_labels": 1}, {"include_anchor": 1},
     {"event_bins": 5}, {"event_window_us": 100000}, {"tolerance_us": 25000},
@@ -459,7 +464,7 @@ def test_context_events_cannot_change_local_activity_or_local_features(current_f
     with h5py.File(path / "events/left/events.h5", "r+") as handle:
         handle["events/x"][:] = 44
         handle["events/y"][:] = 37
-    with small_dataset(root, temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
+    with small_dataset(root, sample_ids=["seq:4"], temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
         before = dataset[0]
     assert before["centered_events"].count_nonzero() > 0
     assert before["temporal_events"]["local"].count_nonzero() > 0
@@ -470,7 +475,7 @@ def test_context_events_cannot_change_local_activity_or_local_features(current_f
                                      (timestamps < times[4] - 25000))
         handle["events/x"][context_only] = 604
         handle["events/p"][context_only] = 1
-    with small_dataset(root, temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
+    with small_dataset(root, sample_ids=["seq:4"], temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
         after = dataset[0]
     assert after["temporal_events"]["context"].count_nonzero() > 0
     for key in ("centered_events", "event_activity"):
@@ -480,7 +485,7 @@ def test_context_events_cannot_change_local_activity_or_local_features(current_f
     assert not torch.equal(before["temporal_events"]["context"], after["temporal_events"]["context"])
 
 
-def test_temporal_teacher_reads_only_phase_zero_rgb_targets(current_frame_fixture, monkeypatch):
+def test_temporal_teacher_reads_all_phase_rgb_targets(current_frame_fixture, monkeypatch):
     root, path, _, _ = current_frame_fixture
     (path / "object_detections/left/tracks.npy").unlink()
     decoded = []
@@ -494,9 +499,9 @@ def test_temporal_teacher_reads_only_phase_zero_rgb_targets(current_frame_fixtur
     with small_dataset(root, temporal_event_windows=TEMPORAL_WINDOWS) as dataset:
         for index in range(len(dataset)):
             sample = dataset[index]
-            assert sample["meta"]["phase"] == 0
+            assert sample["meta"]["phase"] == sample["meta"]["target_index"] % 4
             assert "anchor_rgb" not in sample and "target" not in sample
-    assert decoded == [4, 8, 12]
+    assert decoded == list(range(2, 15))
 
 
 def test_temporal_branches_share_flip_and_collate_stack(current_frame_fixture):

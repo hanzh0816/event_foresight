@@ -1,4 +1,4 @@
-"""Current-frame data for the fixed-window, 5 Hz Event-to-DINO teacher.
+"""Current-frame data for the fixed-window, 20 Hz Event-to-DINO teacher.
 
 The phase is the original sequence frame index modulo four, never an index in
 a filtered/sliding inventory. Discontinuous four-frame blocks are excluded
@@ -82,11 +82,13 @@ def validate_temporal_event_windows(value):
 class CurrentFrameDataset:
     """One RGB target and optional fixed, independent centered event windows.
 
-    Feature-alignment data need no annotations and retain unlabeled keyframes.
+    Feature-alignment data need no annotations and retain unlabeled frames.
     Detection data retain only targets with nondegenerate boxes, exactly as in
-    the shared COCO evaluator. Training is restricted to global phase zero.
+    the shared COCO evaluator. All splits default to all four phases (20 Hz).
     ``include_anchor`` loads the previous (or current) phase-zero RGB frame for
     the explicit inactive-patch fallback diagnostic; it is off by default.
+    The four-frame grouping defines evaluation phases and anchors, not a
+    training subsampling stride.
 
     ``windows`` use the current frame index, with prediction_frames=0 and
     history_frames=1, allowing FutureDetectionEvaluator to score the same
@@ -127,10 +129,7 @@ class CurrentFrameDataset:
         if (type(horizontal_flip_prob) not in (int, float)
                 or not 0 <= horizontal_flip_prob <= 1):
             raise ValueError("horizontal_flip_prob must be in [0, 1]")
-        self.phases = _phases((0,) if phases is None and split == "train" else
-                              (0, 1, 2, 3) if phases is None else phases)
-        if split == "train" and self.phases != (0,):
-            raise ValueError("Teacher/current-frame detector training uses only global 5 Hz phase zero")
+        self.phases = _phases((0, 1, 2, 3) if phases is None else phases)
         self.root = Path(root).expanduser().resolve()
         self.split = split
         self.image_size = _size(image_size)
@@ -246,7 +245,7 @@ class CurrentFrameDataset:
                     for frame, timestamp in enumerate(times):
                         if frame % self.keyframe_stride not in self.phases:
                             continue
-                        # A block contains its keyframe plus three hidden phases.
+                        # Four-frame groups preserve evaluation phases and anchors.
                         # Check its internal intervals and the interval entering
                         # its anchor, but never renumber surviving source frames.
                         anchor = frame - frame % self.keyframe_stride

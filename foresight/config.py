@@ -100,8 +100,8 @@ def load_config(filename, _seen=None):
     if data.get("task") == "current_frame":
         if config.get("stage") not in ("teacher", "detector"):
             raise ValueError("Current-frame data is reserved for teacher and detector stages")
-        if data.get("train_phases", [0]) != [0]:
-            raise ValueError("The v3 experiment trains only fixed phase-0 5 Hz RGB keyframes")
+        for key in ("train_phases", "val_phases", "test_phases"):
+            data.setdefault(key, [0, 1, 2, 3])
         if config.get("stage") == "detector" and config["optimization"].get("accumulation_steps", 1) != 1:
             raise ValueError("Current-frame detector requires accumulation_steps=1 for box-normalized loss")
     elif config.get("stage") == "teacher":
@@ -160,10 +160,6 @@ def load_config(filename, _seen=None):
         by_name = {window["name"]: window for window in windows}
         if by_name["context"]["window_us"] < by_name["local"]["window_us"]:
             raise ValueError("Temporal context window must cover the local window")
-        data.setdefault("train_phases", [0])
-        data.setdefault("val_phases", [0])
-        if data["val_phases"] != [0]:
-            raise ValueError("Temporal teacher validation selects checkpoints only on phase-0 5 Hz RGB")
         data["temporal_event_windows"] = list(windows)
         temporal = teacher.get("temporal_options", {})
         allowed = {"temporal_dim", "temporal_heads", "temporal_depth", "temporal_adapter_channels",

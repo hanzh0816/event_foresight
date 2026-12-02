@@ -55,7 +55,7 @@ def recipe(tmp_path, stage="teacher"):
     return dict(
         stage=stage, output_dir=str(tmp_path),
         data=dict(task="current_frame", image_size=[14, 28], batch_size=2, num_workers=0,
-                  train_phases=[0], val_phases=[0], event_bins=2,
+                  train_phases=[0, 1, 2, 3], val_phases=[0, 1, 2, 3], event_bins=2,
                   sample_history_frames=1, context_frames=1),
         model=dict(encoder_checkpoint="unused.pt", event=dict(enabled=stage == "teacher",
                                                              input_size=[16, 32])),
@@ -181,7 +181,7 @@ def test_teacher_validation_weights_short_batch_and_records_feature_protocol(tmp
     task.on_validation_epoch_end()
     assert task.last_report["metrics"]["prediction_loss"] == pytest.approx(expected / 3)
     assert task.last_report["metadata"]["num_samples"] == 3
-    assert task.last_report["metadata"]["phases"] == [0]
+    assert task.last_report["metadata"]["phases"] == [0, 1, 2, 3]
     assert task.last_report["metadata"]["feature_source"] == "centered_events_to_current_dino"
     assert task.last_report["metadata"]["input_spec"] == task.input_spec
     assert task.last_validation_step == 7
@@ -203,7 +203,7 @@ def test_actual_lightning_teacher_checkpoint_restores_optimizer_and_protocol(tmp
     assert payload["input_spec"]["prediction_ms"] == 0
     assert payload["input_spec"]["events"]["window_us"] == 50000
     assert payload["input_spec"]["events"]["alignment"] == "centered-half-open"
-    assert payload["training_spec"]["train_phases"] == [0]
+    assert payload["training_spec"]["train_phases"] == [0, 1, 2, 3]
     assert all(int(state["step"]) == 2 for state in payload["optimizer_states"][0]["state"].values())
 
     class CaptureRestored(Callback):
@@ -273,13 +273,14 @@ def test_current_frame_detector_updates_only_head_and_ignores_event_fields(tmp_p
     assert not hasattr(task, "forecaster") and not hasattr(task, "teacher")
 
 
-def test_teacher_and_detector_recipes_use_sparse_current_frames_and_twenty_epochs(tmp_path, monkeypatch):
+def test_teacher_and_detector_recipes_use_20hz_current_frames_and_twenty_epochs(tmp_path, monkeypatch):
     monkeypatch.setenv("Work", str(tmp_path))
     teacher = load_config("configs/teacher.yaml")
     detector = load_config("configs/teacher_detector.yaml")
-    for config in (teacher, detector):
+    for config in (teacher, detector, load_config("configs/teacher_dinov2.yaml"),
+                   load_config("configs/teacher_temporal.yaml")):
         assert config["data"]["task"] == "current_frame"
-        assert config["data"]["train_phases"] == [0]
+        assert config["data"]["train_phases"] == config["data"]["val_phases"] == [0, 1, 2, 3]
         assert config["optimization"]["epochs"] == 20
         assert config["optimization"]["max_steps"] == -1
         assert not config["model"].get("predictor_checkpoint")

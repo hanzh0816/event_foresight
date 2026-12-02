@@ -1,4 +1,4 @@
-"""Train a 20-epoch teacher, then run paired detection evaluation.
+"""Train a 20 Hz teacher for 20 epochs, then run paired detection evaluation.
 
 GPU assignment is explicit. Check availability and peak memory before launching
 jobs; a completed detector can be reused instead of training another one.
@@ -85,8 +85,8 @@ def checkpoint_summary(path, stage, *, require_complete=True):
     if type(train_limit) is not float or train_limit != 1.0:
         raise ValueError(f"{path}: formal training requires limit_train_batches=1.0")
     data = config.get("data", {})
-    if data.get("task") != "current_frame" or data.get("train_phases") != [0]:
-        raise ValueError(f"{path}: expected current-frame training on global phase zero")
+    if data.get("task") != "current_frame":
+        raise ValueError(f"{path}: expected current-frame training")
     epoch = saved.get("epoch", -1)
     if saved.get("global_step", 0) < 1 or (require_complete and epoch < EPOCHS - 1):
         raise UnfinishedTraining(f"{path}: training did not reach epoch {EPOCHS}")
@@ -142,17 +142,17 @@ def external_detector_identity(path):
             raise ValueError(f"{source}: checkpoint must include both the frozen encoder and detector")
         spec = checkpoint.get("input_spec", {})
         if spec.get("task") != "current_frame" or spec.get("keyframe_stride") != 4 or spec.get("keyframe_phase") != 0:
-            raise ValueError(f"{source}: expected current-frame phase-zero detector input protocol")
+            raise ValueError(f"{source}: expected current-frame detector anchor grouping protocol")
         if not checkpoint.get("detector_architecture") or not checkpoint.get("encoder_architecture"):
             raise ValueError(f"{source}: missing detector or encoder architecture")
         config = checkpoint["config"]
-        model, data, runtime = config.get("model", {}), config.get("data", {}), config.get("runtime", {})
+        model, runtime = config.get("model", {}), config.get("runtime", {})
         if (model.get("event", {}).get("enabled", False)
                 or any(model.get(key) for key in ("predictor_checkpoint", "rgb_checkpoint"))):
             raise ValueError(f"{source}: reused detector must have trained on real frozen DINO features")
         val_limit = runtime.get("limit_val_batches", 1.0)
-        if data.get("val_phases", [0]) != [0] or type(val_limit) is not float or val_limit != 1.0:
-            raise ValueError(f"{source}: detector selection requires full phase-zero validation")
+        if type(val_limit) is not float or val_limit != 1.0:
+            raise ValueError(f"{source}: detector selection requires full validation")
     for key in ("config", "input_spec", "detector_architecture", "encoder_architecture"):
         if saved.get(key) != finished.get(key):
             raise ValueError(f"{path}: best and last detector {key} differ")

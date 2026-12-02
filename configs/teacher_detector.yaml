@@ -1,13 +1,13 @@
-# Independent 20-epoch current-frame head on frozen DINO features.
+# Independent 20 Hz, 20-epoch current-frame head on frozen DINO features.
 extends: detector.yaml
 stage: detector
-output_dir: $Work/outputs/v3_teacher/detector
+output_dir: $Work/outputs/v3_teacher_20hz/detector
 data:
   task: current_frame
   sample_history_frames: 1
   context_frames: 1
-  train_phases: [0]
-  val_phases: [0]
+  train_phases: [0, 1, 2, 3]
+  val_phases: [0, 1, 2, 3]
   test_phases: [0, 1, 2, 3]
   batch_size: 8
   num_workers: 4

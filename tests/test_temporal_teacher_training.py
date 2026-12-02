@@ -145,7 +145,7 @@ def test_temporal_recipe_preserves_training_budget_loss_and_feature_geometry(tmp
     assert config["model"]["encoder_checkpoint"] == baseline["model"]["encoder_checkpoint"]
 
 
-def test_temporal_config_defaults_validation_to_sparse_keyframes(tmp_path, monkeypatch):
+def test_temporal_config_defaults_training_and_validation_to_20hz(tmp_path, monkeypatch):
     monkeypatch.setenv("Work", str(tmp_path))
     config = load_config("configs/teacher_temporal.yaml")
     for key in ("train_phases", "val_phases"):
@@ -153,14 +153,13 @@ def test_temporal_config_defaults_validation_to_sparse_keyframes(tmp_path, monke
     filename = tmp_path / "defaults.yaml"
     filename.write_text(yaml.safe_dump(config))
     loaded = load_config(filename)
-    assert loaded["data"]["train_phases"] == loaded["data"]["val_phases"] == [0]
+    assert loaded["data"]["train_phases"] == loaded["data"]["val_phases"] == [0, 1, 2, 3]
 
 
 @pytest.mark.parametrize("change,match", [
     ({"temporal_event_windows": None}, "requires local and context"),
     ({"temporal_event_windows": WINDOWS[:1]}, "requires local and context"),
     ({"temporal_event_windows": [WINDOWS[0], {**WINDOWS[1], "bins": 21}]}, "divisible"),
-    ({"val_phases": [0, 1]}, "phase-0"),
 ])
 def test_temporal_config_rejects_invalid_data_protocol(tmp_path, monkeypatch, change, match):
     monkeypatch.setenv("Work", str(tmp_path))
@@ -222,6 +221,10 @@ def temporal_checkpoint(checkpoint_pair, monkeypatch):
 
 def test_temporal_evaluation_loads_legacy_shared_detector(checkpoint_pair, monkeypatch):
     config, paths, saved = temporal_checkpoint(checkpoint_pair, monkeypatch)
+    detector_saved = checkpoint_pair[3]
+    detector_saved["config"]["data"].update(train_phases=[0], val_phases=[0])
+    detector_saved["training_spec"] = {"train_phases": [0]}
+    torch.save(detector_saved, paths[1])
     encoder, teacher, detector, _ = evaluation.load_models(config, *paths, device="cpu")
     assert isinstance(teacher, TinyEvaluationTemporalTeacher)
     assert all(not parameter.requires_grad for module in (encoder, teacher, detector)

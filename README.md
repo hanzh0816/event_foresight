@@ -10,6 +10,8 @@
 
 `configs/teacher_temporal.yaml` 增加固定 50 ms / 200 ms 双向 Event 上下文，保留独立时间轴，通过目标时刻的可变形注意力聚合运动信息，再进入 DINOv2。教师只读 Event，RGB 仅提供冻结的训练目标；详见 [时序教师](docs/teacher-v3.md#固定双窗口时序教师)。
 
+从 2026-12-02 起，所有 teacher 配置及 `configs/teacher_detector.yaml` 的训练和验证均使用 **20 Hz RGB**，即 `train_phases`、`val_phases` 为 `[0, 1, 2, 3]`。Train/Val/Test 仍按独立的 41/6/12 个序列划分，Event 窗口长度不变。默认 batch 8、20 epochs 保持不变，因此相较原 5 Hz 配方，训练步数约为四倍；不自动缩减 epoch 或步数。20 Hz 实验使用新的 `*_20hz` 输出目录；已有 5 Hz checkpoint 可用于历史评测或复用冻结检测头。
+
 ## 安装、权重与数据
 
 在每台训练服务器设置 `Work`，指向存放数据、权重和训练产物的根目录。变量名区分大小写；以下示例沿用 Delta 的数据盘位置：

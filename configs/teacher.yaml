@@ -1,13 +1,13 @@
-# v3 fixed-window teacher; every fourth original RGB frame supplies supervision.
+# Fixed-window teacher supervised at every available 20 Hz RGB timestamp.
 extends: event_predictor.yaml
 stage: teacher
-output_dir: $Work/outputs/v3_teacher/teacher
+output_dir: $Work/outputs/v3_teacher_20hz/teacher
 data:
   task: current_frame
   sample_history_frames: 1
   context_frames: 1
-  train_phases: [0]
-  val_phases: [0]
+  train_phases: [0, 1, 2, 3]
+  val_phases: [0, 1, 2, 3]
   test_phases: [0, 1, 2, 3]
   batch_size: 8
   num_workers: 4

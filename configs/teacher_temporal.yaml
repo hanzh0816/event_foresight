@@ -1,6 +1,6 @@
 # Pure Event teacher with fixed, bidirectional windows around each query time.
 extends: teacher_dinov2.yaml
-output_dir: $Work/outputs/v3_teacher_temporal/teacher
+output_dir: $Work/outputs/v3_teacher_temporal_20hz/teacher
 data:
   temporal_event_windows:
     - {name: local, window_us: 50000, bins: 25}

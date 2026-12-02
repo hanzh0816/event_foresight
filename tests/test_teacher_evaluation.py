@@ -72,7 +72,7 @@ class RecordingDetector(nn.Module):
 def tiny_config(root):
     return {"stage": "teacher",
             "data": {"root": str(root), "task": "current_frame", "image_size": [28, 56],
-                     "train_phases": [0], "val_phases": [0], "event_bins": 10,
+                     "train_phases": [0, 1, 2, 3], "val_phases": [0, 1, 2, 3], "event_bins": 10,
                      "event_window_us": 50000, "horizontal_flip_prob": 0.},
             "model": {"encoder_checkpoint": "encoder.pth",
                       "event": {"enabled": True, "input_size": [32, 64]}},
@@ -111,7 +111,7 @@ def test_full_evaluation_is_paired_for_all_four_phases_and_writes_exact_report(
     ids = [f"seq:{frame}" for frame in range(1, 16) if frame not in (4, 9)]
     expected_pairs = [(sample_id, f"seq/{int(sample_id.split(':')[1]):06d}") for sample_id in ids]
     assert report["metadata"]["num_samples"] == len(ids) == 13
-    assert report["metadata"]["phases"] == [0, 1, 2, 3]  # Overrides val_phases=[0].
+    assert report["metadata"]["phases"] == [0, 1, 2, 3]
     assert report["metadata"]["task"] == "centered_event_current_frame_reconstruction"
     assert report["metadata"]["teacher_epoch"] == 19
     assert report["metadata"]["teacher_global_step"] == 2500
@@ -199,7 +199,8 @@ def checkpoint_pair(tmp_path, monkeypatch):
                               heads=1, points=1, mlp_dim=16, dropout=0.)
     encoder_state = {f"encoder.{name}": value for name, value in encoder.state_dict().items()}
     common = {"foresight_format": TRAINING_FORMAT, "input_spec": input_spec(config, owner),
-              "training_spec": {"train_phases": [0]}, "config": deepcopy(config)}
+              "training_spec": {"train_phases": [0, 1, 2, 3]},
+              "config": deepcopy(config)}
     teacher_saved = {**deepcopy(common), "stage": "teacher", "teacher_architecture": teacher.architecture,
                      "state_dict": {**encoder_state,
                                     **{f"teacher.{name}": value for name, value in teacher.state_dict().items()}}}
@@ -268,12 +269,12 @@ def test_detector_feature_preprocessing_mismatch_is_rejected(checkpoint_pair):
 
 
 @pytest.mark.parametrize("field,value", [("keyframe_stride", 1), ("keyframe_phase", 1)])
-def test_teacher_checkpoint_must_use_original_phase_zero_5hz(checkpoint_pair, field, value):
+def test_teacher_checkpoint_must_preserve_four_phase_evaluation_grouping(checkpoint_pair, field, value):
     config, paths, saved, _ = checkpoint_pair
     saved = deepcopy(saved)
     saved["input_spec"][field] = value
     torch.save(saved, paths[0])
-    with pytest.raises(ValueError, match="phase-zero 5 Hz"):
+    with pytest.raises(ValueError, match="four-phase evaluation grouping"):
         evaluation.load_models(config, *paths, device="cpu")
 
 
@@ -290,15 +291,13 @@ def test_teacher_checkpoint_event_geometry_matches_architecture(checkpoint_pair,
 
 
 @pytest.mark.parametrize("field,value", [("task", "forecasting"), ("prediction_ms", 50),
-                                         ("keyframe_stride", 1), ("keyframe_phase", 1),
-                                         ("train_phases", [0, 1, 2, 3])])
-def test_detector_checkpoint_must_be_current_frame_and_use_5hz_training(checkpoint_pair, field, value):
+                                         ("keyframe_stride", 1), ("keyframe_phase", 1)])
+def test_detector_checkpoint_must_be_current_frame_with_four_phase_grouping(checkpoint_pair, field, value):
     config, paths, _, saved = checkpoint_pair
     saved = deepcopy(saved)
-    section = "training_spec" if field == "train_phases" else "input_spec"
-    saved[section][field] = value
+    saved["input_spec"][field] = value
     torch.save(saved, paths[1])
-    with pytest.raises(ValueError, match="current-frame phase-zero 5 Hz"):
+    with pytest.raises(ValueError, match="current-frame four-phase evaluation grouping"):
         evaluation.load_models(config, *paths, device="cpu")
 
 

@@ -222,7 +222,7 @@ class _ForecastTask(LightningModule):
             "train_sample_ids": data.get("train_sample_ids"),
         }
         if data.get("task") == "current_frame":
-            spec.update(task="current_frame", train_phases=data.get("train_phases", [0]),
+            spec.update(task="current_frame", train_phases=data.get("train_phases", [0, 1, 2, 3]),
                         keyframe_stride=4, keyframe_phase=0,
                         teacher_loss=deepcopy(self.config.get("teacher_loss", {})))
         return spec
