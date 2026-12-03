@@ -10,13 +10,18 @@ from .definitions import MissingDataError, WindowUnavailableError, require_int
 
 
 class H5HandleCache:
-    """Bounded, process-local handles. No open handle is pickled into a worker."""
+    """Process-local files and datasets, including their decoded chunk caches.
+
+    Dataset objects must stay alive alongside the file to reuse HDF5's raw
+    chunk cache. Open handles are never pickled into a DataLoader worker.
+    """
 
     def __init__(self, max_open=8):
         require_int(max_open, "max_open", 1)
         self.max_open = max_open
         self._pid = os.getpid()
         self._handles = OrderedDict()
+        self._datasets = {}
 
     def get(self, path):
         if self._pid != os.getpid():
@@ -25,19 +30,34 @@ class H5HandleCache:
         key = str(Path(path).resolve())
         handle = self._handles.pop(key, None)
         if handle is None or not handle.id.valid:
-            handle = h5py.File(key, "r")
+            self._datasets.pop(key, None)
+            # Bound decoded data to 1 MiB per field, independent of the
+            # installed HDF5 version's default. Whole streams stay on disk.
+            handle = h5py.File(key, "r", rdcc_nbytes=1024 * 1024)
+            self._datasets[key] = {}
         self._handles[key] = handle
         while len(self._handles) > self.max_open:
-            _, old = self._handles.popitem(last=False)
+            old_key, old = self._handles.popitem(last=False)
+            self._datasets.pop(old_key, None)
             old.close()
         return handle
 
+    def get_dataset(self, path, name):
+        handle = self.get(path)
+        datasets = self._datasets[handle.filename]
+        if name not in datasets:
+            datasets[name] = handle[name]
+        return datasets[name]
+
     def close_path(self, path):
-        handle = self._handles.pop(str(Path(path).resolve()), None)
+        key = str(Path(path).resolve())
+        self._datasets.pop(key, None)
+        handle = self._handles.pop(key, None)
         if handle is not None:
             handle.close()
 
     def close(self):
+        self._datasets.clear()
         for handle in self._handles.values():
             handle.close()
         self._handles.clear()
@@ -47,6 +67,7 @@ class H5HandleCache:
             "max_open": self.max_open,
             "_pid": os.getpid(),
             "_handles": OrderedDict(),
+            "_datasets": {},
         }
 
     def __del__(self):
@@ -63,6 +84,9 @@ class EventStream:
         self._handles = cache if cache is not None else H5HandleCache()
         self._event_meta = None
 
+    def _field(self, name):
+        return self._handles.get_dataset(self.event_path, f"events/{name}")
+
     @property
     def event_metadata(self):
         if self._event_meta is None:
@@ -71,18 +95,19 @@ class EventStream:
             missing = [key for key in required if key not in handle]
             if missing:
                 raise MissingDataError(f"{self.event_path}: missing HDF5 fields {missing}")
-            count = len(handle["events/t"])
+            times = self._field("t")
+            count = len(times)
             if count == 0:
                 raise MissingDataError(f"{self.event_path}: empty event stream has no timestamp coverage")
-            if any(len(handle[f"events/{key}"]) != count for key in ("x", "y", "p")):
+            if any(len(self._field(key)) != count for key in ("x", "y", "p")):
                 raise MissingDataError(f"{self.event_path}: event fields have different lengths")
             if len(handle["ms_to_idx"]) == 0:
                 raise MissingDataError(f"{self.event_path}: ms_to_idx must not be empty")
             self._event_meta = {
                 "count": count,
                 "offset_us": int(handle["t_offset"][()]),
-                "first_local_us": int(handle["events/t"][0]),
-                "last_local_us": int(handle["events/t"][-1]),
+                "first_local_us": int(times[0]),
+                "last_local_us": int(times[-1]),
                 "ms_to_idx": np.asarray(handle["ms_to_idx"], dtype=np.int64),
             }
         return self._event_meta
@@ -114,17 +139,17 @@ class EventStream:
             # Some valid recordings omit a trailing sentinel bucket. Use a
             # binary search over HDF5 instead of loading the complete time array.
             lo, hi = int(ms[-1]), meta["count"]
-            handle = self._handles.get(self.event_path)
+            times = self._field("t")
             while lo < hi:
                 mid = (lo + hi) // 2
-                if int(handle["events/t"][mid]) < local:
+                if int(times[mid]) < local:
                     lo = mid + 1
                 else:
                     hi = mid
             return lo
         lo = int(ms[bucket])
         hi = int(ms[bucket + 1]) if bucket + 1 < len(ms) else meta["count"]
-        times = self._handles.get(self.event_path)["events/t"][lo:hi]
+        times = self._field("t")[lo:hi]
         return lo + int(np.searchsorted(times, local, side="left"))
 
     def event_indices(self, start_us, end_us):
@@ -143,9 +168,8 @@ class EventStream:
                 f"{self.name}: invalid event indices [{start}, {end}) for {n} events"
             )
         try:
-            handle = self._handles.get(self.event_path)
             events = {
-                key: handle[f"events/{key}"][start:end] for key in ("x", "y", "p", "t")
+                key: self._field(key)[start:end] for key in ("x", "y", "p", "t")
             }
             events["t"] = (
                 events["t"].astype(np.int64) + self.event_metadata["offset_us"]

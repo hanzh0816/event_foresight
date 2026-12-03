@@ -97,9 +97,9 @@ class EventRGBDataset(RGBDataset):
         self.event_size = _size(event_size)
         self.event_window_us = event_window_us
         self.event_activity_threshold = int(event_activity_threshold)
-        self._event_handles = H5HandleCache(max_open=8)
         self._event_streams = {}
         super().__init__(*args, **kwargs)
+        self._event_handles = H5HandleCache(max_open=max(1, len(self.sequences)))
         self._validate_event_coverage()
 
     def _stream(self, sequence):
