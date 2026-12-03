@@ -152,7 +152,7 @@ class CurrentFrameDataset:
             raise ValueError(f"Sequences outside the fixed {split} split: {sorted(invalid)}")
         self.timestamps, self._readers, self._event_streams = {}, {}, {}
         self._reader_pid = os.getpid()
-        self._event_handles = H5HandleCache(max_open=8)
+        self._event_handles = H5HandleCache(max_open=max(1, len(self.sequences)))
         self.skipped_boundary_sample_ids = []
         self.skipped_timing_sample_ids = []
         self.timing_discontinuities = []

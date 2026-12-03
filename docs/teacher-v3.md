@@ -39,6 +39,8 @@ Detector 使用同一冻结 DINO encoder，独立优化 Deformable DETR 的分�
 - RGB、事件和检测框使用 dsec-det 的 `left_distorted_event` 图像平面；不单独对事件应用 `rectify_map`。RGB resize 到 `448 × 896`，事件 resize 到 `512 × 1024`，使用相同归一化视场。水平翻转同步作用于 RGB、事件、活跃 mask 和框。
 - Teacher 的训练库存包含无标注 RGB 帧；最终检测评测仅保留有效 GT 的目标，与现有 COCO 指标语义一致。当前帧 dataset 设 `prediction_frames=0`，继续复用现有 evaluator 的 GT 和指标计算。
 
+事件读取按 worker 缓存所选序列的 HDF5 File 和 `t/x/y/p` Dataset 对象，首次访问时打开，后续随机采样复用；默认 `persistent_workers: true` 使缓存跨 epoch 保留。初始化扫描结束后关闭父进程的句柄，worker 各自重新打开。每个字段的解压数据块缓存为 1 MiB，41 个训练序列约为每 worker 164 MiB 的数据块缓存容量，另有索引和 HDF5 元数据开销。缓存随进程退出释放，无需预生成文件；未命中的数据块仍从 HDF5 读取和解压，voxel 构建保持在线执行。
+
 ## 训练、运行记录与恢复
 
 配置入口为 `configs/teacher.yaml`、`configs/teacher_detector.yaml`。路径沿用 `$Work`：DSEC 为 `$Work/DSEC`，DINO 权重为 `$Work/models/dino_world/dinov2_vitb14_reg4_pretrain.pth`。按实际位置修改配置即可。
