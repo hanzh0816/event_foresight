@@ -2,6 +2,8 @@
 
 用历史 RGB 与事件预测 DSEC 下一时刻的 DINOv2 特征，再用共享冻结检测头评测未来目标检测。默认间隔 50 ms，四帧历史；模型由冻结 DINOv2、RVT-S 和 8 层双路 Cross-Attention 预测器组成。B1/M1/M2 可以直接开始自监督训练，无需先训练或加载检测头。
 
+本分支在 M1 上加入未来 Event occupancy 监督，并提供 Event-only 预训练及联合微调配置。训练入口、四组对照和 loss 定义见 [Event 自监督实验](docs/event-ssl.md)。这部分仅完成实现与静态审查，尚未运行测试或训练；下文已有验证记录对应原 v3.1。
+
 实现以项目 v3.1 设计为准。架构、监督、消融与验证记录见 [docs/v31.md](docs/v31.md)。2026-11-27 的实现已在 Delta 完成真实 DSEC 的 batch 1/3 BF16 前向、反向与因果性检查。2026-11-28 在 Delta 用合成特征对比完整 K/V＋mask 与可见 K/V 前缀，8 层 M2 predictor 的前向＋反向耗时下降约 58%–60%；不含 DINO、RVT 和数据读取。其他训练效率调整仅完成静态审查；未启动训练或评测 AP。
 
 ## 安装、权重与数据
@@ -75,6 +77,7 @@ CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate \
 ## 文件入口
 
 - [模型与服务器交接说明](docs/v31.md)：结构、配置、因果边界、恢复与待验证项目；模块位置见[代码结构](docs/v31.md#代码结构与来源)。
+- [Event 自监督实验](docs/event-ssl.md)：未来 Event decoder、预训练与四组训练配置。
 - [Event 表征调研](docs/event-representation-survey.md)：相关文献。
 - [上游来源](foresight/vendor/SOURCES.json)、[检测模块许可证](foresight/models/detection/APACHE-LICENSE)：保留的第三方代码来源与许可。
 
