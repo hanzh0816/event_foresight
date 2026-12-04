@@ -77,6 +77,9 @@ class FutureDetector(nn.Module):
                                  heads=heads, points=points, mlp_dim=mlp_dim, dropout=dropout)
         groups = math.gcd(32, hidden_dim)
         self.input_proj = nn.Sequential(nn.Conv2d(feature_dim, hidden_dim, 1), nn.GroupNorm(groups, hidden_dim))
+        # The token-to-image view is channels-last; match its gradient layout
+        # before DDP creates buckets for the projection weights.
+        self.input_proj.to(memory_format=torch.channels_last)
         self.downsample = nn.ModuleList([
             nn.Sequential(nn.Conv2d(hidden_dim, hidden_dim, 3, stride=2, padding=1),
                           nn.GroupNorm(groups, hidden_dim)) for _ in range(num_levels - 1)

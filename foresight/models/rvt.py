@@ -105,7 +105,10 @@ class PixelLSTM(nn.Module):
 
     def __init__(self, channels: int) -> None:
         super().__init__()
-        self.gates = nn.Conv2d(2 * channels, 4 * channels, kernel_size=1)
+        # Match the channels-last activations and gradients used by DDP.
+        self.gates = nn.Conv2d(2 * channels, 4 * channels, kernel_size=1).to(
+            memory_format=torch.channels_last,
+        )
 
     def forward(self, x: Tensor, state: LSTMState | None = None) -> LSTMState:
         if state is None:
@@ -213,8 +216,8 @@ class RVTEventEncoder(nn.Module):
             previous_channels = width
         if output_stride == 16:
             self.s2_down = nn.Conv2d(channels[1], fpn_channels, 3, stride=2, padding=1)
-            self.s3_lateral = nn.Conv2d(channels[2], fpn_channels, 1)
-            self.s4_lateral = nn.Conv2d(channels[3], fpn_channels, 1)
+            self.s3_lateral = nn.Conv2d(channels[2], fpn_channels, 1).to(memory_format=torch.channels_last)
+            self.s4_lateral = nn.Conv2d(channels[3], fpn_channels, 1).to(memory_format=torch.channels_last)
             self.fpn_refine = nn.Sequential(
                 nn.Conv2d(fpn_channels, fpn_channels, 3, padding=1),
                 nn.GroupNorm(math.gcd(32, fpn_channels), fpn_channels), nn.GELU(),
