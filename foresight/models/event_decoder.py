@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from torch import Tensor, nn
+from torch import Tensor, channels_last, nn
 from torch.nn import functional as F
 
 
@@ -30,6 +30,9 @@ class EventFutureDecoder(nn.Module):
             nn.Conv2d(hidden_dim // 2, hidden_dim // 4, 3, padding=1), nn.GELU(),
         )
         self.output = nn.Conv2d(hidden_dim // 4, 2 * bins, 1)
+        # Token-to-image views are channels-last. Match convolution weights to
+        # that layout so their gradients also match DDP's bucket strides.
+        self.to(memory_format=channels_last)
         self.architecture = {
             "feature_dim": feature_dim, "grid_size": self.grid_size,
             "bins": bins, "hidden_dim": hidden_dim, "target_size": self.target_size,
