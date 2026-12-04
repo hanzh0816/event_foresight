@@ -1,0 +1,13 @@
+# M1 + next-window Event supervision, with a randomly initialized RVT.
+extends: event_no_align.yaml
+output_dir: $Work/outputs/v31_event_future_aux
+model:
+  event_checkpoint: null
+  event_decoder:
+    hidden_dim: 128
+    target_size: [128, 256]
+optimization:
+  # Starting coefficient for this ablation; not a validated optimum.
+  event_future_weight: 0.1
+  event_focal_gamma: 2.0
+  event_decoder_lr: 0.0001

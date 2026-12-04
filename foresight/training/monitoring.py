@@ -29,6 +29,7 @@ def tensorboard_tag(name):
     core = {
         "val_feature_loss": "monitor/val/prediction_loss",
         "val_total_loss": "monitor/val/total_loss",
+        "val_event_future_loss": "monitor/val/event_future_loss",
         "val_foreground_l1": "monitor/val/foreground_l1",
         "val_AP": "monitor/val/AP",
         "train_global_batch": "details/runtime/global_batch",
@@ -48,9 +49,11 @@ def tensorboard_tag(name):
             if metric.endswith(ending):
                 metric, suffix = metric[:-len(ending)], ending
                 break
-        if metric in ("loss", "total_loss", "prediction_loss"):
+        if metric in ("loss", "total_loss", "prediction_loss", "event_future_loss"):
             label = "total_loss" if metric == "loss" else metric
             return f"monitor/train/{label}{suffix}"
+        if metric.startswith("event_"):
+            return f"details/event/train/{metric[6:]}{suffix}"
         auxiliary = re.fullmatch(r"loss_(class|bbox|giou)_(\d+)", metric)
         if auxiliary:
             component, layer = auxiliary.groups()
@@ -58,6 +61,8 @@ def tensorboard_tag(name):
         return f"details/loss/train/{metric}{suffix}"
     if name.startswith("val_"):
         metric = name[len("val_"):]
+        if metric.startswith("event_"):
+            return f"details/event/val/{metric[6:]}"
         if metric.startswith(("AP", "AR")):
             return f"details/detection/{metric}"
         region = re.fullmatch(r"(all|foreground|background)_(l1|cosine)", metric)
@@ -80,6 +85,12 @@ def overview_layout(stage):
         charts["Prediction loss (epoch)"] = ["Multiline", [
             "^monitor/train/prediction_loss_epoch$", "^monitor/val/prediction_loss$"]]
         charts["Validation foreground L1"] = ["Multiline", ["^monitor/val/foreground_l1$"]]
+    if stage in ("predictor", "event_ssl"):
+        charts["Future Event loss (epoch)"] = ["Multiline", [
+            "^monitor/train/event_future_loss_epoch$", "^monitor/val/event_future_loss$"]]
+    if stage == "event_ssl":
+        charts.pop("Validation AP")
+        charts["Event occupancy IoU"] = ["Multiline", ["^details/event/val/iou$"]]
     return {"Training overview": charts}
 
 

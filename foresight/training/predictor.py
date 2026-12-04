@@ -1,4 +1,4 @@
-"""Predictor training with causal next-frame and event alignment supervision."""
+"""Causal next-frame training with optional alignment or future Event supervision."""
 
 from copy import deepcopy
 import math
@@ -46,6 +46,25 @@ class PredictorTask(_ForecastTask):
         self.align_cosine_weight = options.get("align_cosine_weight", 0.2)
         if any(not math.isfinite(x) or x < 0 for x in (self.align_weight, self.align_cosine_weight)):
             raise ValueError("Alignment weights must be finite and nonnegative")
+        self.event_future_weight = options.get("event_future_weight", 0.0)
+        self.event_focal_gamma = options.get("event_focal_gamma", 2.0)
+        self.event_decoder = None
+        if self.event_future_weight > 0:
+            from ..models.event_decoder import EventFutureDecoder
+            self.event_decoder = EventFutureDecoder(
+                feature_dim=self.forecaster.event_encoder.feature_dim,
+                grid_size=self.forecaster.event_encoder.output_grid,
+                bins=config["data"].get("event_bins", 10), **config["model"]["event_decoder"])
+        if config["model"].get("event_checkpoint"):
+            from ..models.checkpoints import load_event_initializer
+            load_event_initializer(self.forecaster.event_encoder, config["model"]["event_checkpoint"],
+                                   config=config, decoder=self.event_decoder)
+        self.loss_names = ("prediction", "alignment", "total")
+        self.event_metric_names = ()
+        if self.event_decoder is not None:
+            self.loss_names += ("event_future",)
+            self.event_metric_names = ("positive_focal", "negative_focal", "activity", "positive_score",
+                                       "negative_score", "precision", "recall", "iou")
         self.train()
         self.validation_totals = None
 
@@ -53,12 +72,17 @@ class PredictorTask(_ForecastTask):
         super().on_save_checkpoint(checkpoint)
         if self.detector is not None:
             checkpoint["detector_architecture"] = deepcopy(self.detector.architecture)
+        if self.event_decoder is not None:
+            checkpoint["event_decoder_architecture"] = deepcopy(self.event_decoder.architecture)
 
     def on_load_checkpoint(self, checkpoint):
         super().on_load_checkpoint(checkpoint)
         expected = self.detector.architecture if self.detector is not None else None
         if checkpoint.get("detector_architecture") != expected:
             raise ValueError("Frozen validation head differs from the resume checkpoint")
+        expected_decoder = self.event_decoder.architecture if self.event_decoder is not None else None
+        if checkpoint.get("event_decoder_architecture") != expected_decoder:
+            raise ValueError("Event decoder differs from the resume checkpoint")
 
     def train(self, mode=True):
         super().train(mode)
@@ -93,7 +117,7 @@ class PredictorTask(_ForecastTask):
         return self._predict(self._encode_history(history_rgb), history_events)[0]
 
     def feature_outputs(self, batch):
-        from .losses import event_alignment_loss
+        from .losses import event_alignment_loss, event_future_loss
         if "future_rgb_target" not in batch:
             raise ValueError("Predictor training requires a separate future_rgb_target")
         history = self._encode_history(batch["history_rgb"])
@@ -119,6 +143,14 @@ class PredictorTask(_ForecastTask):
             align = event_alignment_loss(aligned, history, batch["event_activity"],
                                          beta=self.smooth_l1_beta, cosine_weight=self.align_cosine_weight)
         losses = dict(prediction=pred_loss, alignment=align, total=pred_loss+self.align_weight*align)
+        self.event_metrics = {}
+        if self.event_decoder is not None:
+            # This branch sees only causal Event states, never RGB/fused queries.
+            logits = self.event_decoder(event_features)
+            event_loss, self.event_metrics = event_future_loss(
+                logits, batch["future_event_target"], gamma=self.event_focal_gamma, return_metrics=True)
+            losses["event_future"] = event_loss
+            losses["total"] = losses["total"] + self.event_future_weight * event_loss
         return losses, prediction, target
 
     def feature_loss(self, batch):
@@ -127,12 +159,15 @@ class PredictorTask(_ForecastTask):
     def training_step(self, batch, batch_idx):
         losses, _, _ = self.feature_outputs(batch)
         batch_size = len(batch["history_rgb"])
-        log_training_losses(self, {f"train_{key}_loss": value for key, value in losses.items()},
+        metrics = {f"train_{key}_loss": value for key, value in losses.items()}
+        metrics.update({f"train_event_{key}": value for key, value in self.event_metrics.items()})
+        log_training_losses(self, metrics,
                             batch_size=batch_size, progress_metric="train_total_loss")
         return self._training_loss(losses["total"], batch_size)
 
     def on_validation_epoch_start(self):
-        self.validation_totals = torch.zeros(4, device=self.device, dtype=torch.float64)
+        count = len(self.loss_names) + len(self.event_metric_names) + 1
+        self.validation_totals = torch.zeros(count, device=self.device, dtype=torch.float64)
         self.region_totals = torch.zeros(3, 3, device=self.device, dtype=torch.float64)
         self.validation_predictions = []
 
@@ -145,8 +180,10 @@ class PredictorTask(_ForecastTask):
         if not torch.isfinite(losses["total"]):
             raise FloatingPointError("Non-finite validation feature loss")
         batch_size = len(batch["history_rgb"])
-        self.validation_totals[:3] += torch.stack([losses[k].detach().double() for k in ("prediction", "alignment", "total")]) * batch_size
-        self.validation_totals[3] += batch_size
+        values = [losses[k] for k in self.loss_names]
+        values.extend(self.event_metrics[k] for k in self.event_metric_names)
+        self.validation_totals[:-1] += torch.stack([x.detach().double() for x in values]) * batch_size
+        self.validation_totals[-1] += batch_size
         if "targets" in batch:
             totals = latent_region_totals(prediction[:,-1], target[:,-1], batch["targets"], self.forecaster.grid_size)
             self.region_totals += torch.stack(list(totals.values()))
@@ -160,11 +197,11 @@ class PredictorTask(_ForecastTask):
         if _distributed():
             dist.all_reduce(self.validation_totals)
             dist.all_reduce(self.region_totals)
-        count = self.validation_totals[3].item()
+        count = self.validation_totals[-1].item()
         if count <= 0:
             raise RuntimeError("No validation samples were evaluated")
-        values = self.validation_totals[:3].tolist()
-        metrics = {f"{key}_loss": value/count for key,value in zip(("prediction", "alignment", "total"),values)}
+        names = [f"{key}_loss" for key in self.loss_names] + [f"event_{key}" for key in self.event_metric_names]
+        metrics = {key: value/count for key, value in zip(names, self.validation_totals[:-1].tolist(), strict=True)}
         for name, totals in zip(("all", "foreground", "background"), self.region_totals.tolist()):
             l1, cosine, patches = totals
             if patches:
@@ -172,7 +209,9 @@ class PredictorTask(_ForecastTask):
                 metrics[f"{name}_cosine"] = cosine/patches
         self.last_report = {"metrics": metrics, "metadata": {"num_samples": int(count), "stage": self.stage,
             "supervision": "all_shifted_next_frames", "smooth_l1_beta": self.smooth_l1_beta,
-            "align_weight": self.align_weight, "input_spec": self.input_spec}}
+            "align_weight": self.align_weight, "event_future_weight": self.event_future_weight,
+            "event_focal_gamma": self.event_focal_gamma, "input_spec": self.input_spec,
+            "event_decoder": self.event_decoder.architecture if self.event_decoder is not None else None}}
         if self.detector is not None:
             detection = _detection_report(self, self.validation_predictions)
             self.last_report["metrics"].update(detection["metrics"])

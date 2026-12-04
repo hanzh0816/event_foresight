@@ -1,0 +1,7 @@
+# SSL encoder initialization -> M1, using only RGB future loss.
+extends: event_no_align.yaml
+output_dir: $Work/outputs/v31_event_ssl_finetune
+model:
+  event_checkpoint: $Work/outputs/v31_event_ssl_pretrain/checkpoints/best.ckpt
+optimization:
+  event_future_weight: 0.0

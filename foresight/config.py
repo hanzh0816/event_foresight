@@ -1,6 +1,7 @@
 """YAML configuration; source paths use the repository, runtime paths use $Work."""
 
 from copy import deepcopy
+import math
 import os
 from pathlib import Path
 import re
@@ -94,8 +95,8 @@ def load_config(filename, _seen=None):
                            cpu_threads=4, log_every=10,
                            limit_train_batches=1.0, limit_val_batches=1.0).items():
         runtime.setdefault(key, value)
-    if "stage" in config and config["stage"] not in ("predictor", "detector"):
-        raise ValueError("stage must be predictor or detector")
+    if "stage" in config and config["stage"] not in ("predictor", "detector", "event_ssl"):
+        raise ValueError("stage must be predictor, detector or event_ssl")
     for key, minimum in (("batch_size", 1), ("num_workers", 0)):
         if type(data[key]) is not int or data[key] < minimum:
             raise ValueError(f"data.{key} must be an integer >= {minimum}")
@@ -124,13 +125,13 @@ def load_config(filename, _seen=None):
         raise ValueError("The unchanged DSEC protocol requires frame_interval_s=0.05")
     if not isinstance(model.get("predictor", {}), dict):
         raise ValueError("model.predictor must be a mapping")
-    unknown_model_keys = model.keys() - {"encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint", "detector_checkpoint", "predictor", "event"}
+    unknown_model_keys = model.keys() - {"encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint", "detector_checkpoint", "event_checkpoint", "predictor", "event", "event_decoder"}
     if unknown_model_keys:
         raise ValueError(f"Unsupported model configuration fields: {sorted(unknown_model_keys)}")
     if runtime["precision"] not in ("bf16-mixed", "32-true"):
         raise ValueError("precision must be bf16-mixed or 32-true")
     for container, keys in ((data, ("root",)),
-                            (model, ("encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint", "detector_checkpoint")),
+                            (model, ("encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint", "detector_checkpoint", "event_checkpoint")),
                             (config, ("output_dir",)),
                             (config["evaluation"], ("manifest", "output"))):
         for key in keys:
@@ -156,6 +157,35 @@ def load_config(filename, _seen=None):
             model.setdefault("predictor", {})["gate_init"] = 0.0
     elif model.get("rgb_checkpoint"):
         raise ValueError("rgb_checkpoint initializes an Event-RGB model")
-    if not model.get("encoder_checkpoint"):
+    ssl_stage = config.get("stage") == "event_ssl"
+    options = config["optimization"]
+    event_weight = options.get("event_future_weight", 0.0)
+    focal_gamma = options.get("event_focal_gamma", 2.0)
+    for name, value in (("event_future_weight", event_weight), ("event_focal_gamma", focal_gamma)):
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"optimization.{name} must be finite and nonnegative")
+    if (ssl_stage or event_weight > 0 or model.get("event_checkpoint")) and not event.get("enabled", False):
+        raise ValueError("Event SSL and Event initialization require model.event.enabled=true")
+    if model.get("event_checkpoint") and model.get("predictor_checkpoint"):
+        raise ValueError("Choose a full predictor initializer or an Event SSL initializer")
+    if model.get("event_checkpoint") and config.get("stage") != "predictor":
+        raise ValueError("event_checkpoint initializes predictor training; use --resume for Event SSL")
+    if ssl_stage:
+        if any(model.get(key) for key in ("encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint", "detector_checkpoint")):
+            raise ValueError("Event SSL uses no RGB encoder, predictor or detector checkpoint")
+    if ssl_stage or event_weight > 0:
+        decoder = model.setdefault("event_decoder", {})
+        if not isinstance(decoder, dict) or decoder.keys() - {"hidden_dim", "target_size"}:
+            raise ValueError("model.event_decoder supports hidden_dim and target_size")
+        decoder.setdefault("hidden_dim", 128)
+        decoder.setdefault("target_size", [128, 256])
+        if type(decoder["hidden_dim"]) is not int or decoder["hidden_dim"] < 4:
+            raise ValueError("event_decoder.hidden_dim must be an integer >= 4")
+        if (not isinstance(decoder["target_size"], (list, tuple)) or len(decoder["target_size"]) != 2
+                or any(type(x) is not int or x < 2 for x in decoder["target_size"])):
+            raise ValueError("event_decoder.target_size must contain two integers >= 2")
+        if data.get("event_window_us", 50000) != 50000:
+            raise ValueError("Future Event supervision uses 50 ms windows")
+    if not ssl_stage and not model.get("encoder_checkpoint"):
         raise ValueError("model.encoder_checkpoint is required")
     return config

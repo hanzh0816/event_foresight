@@ -1,0 +1,50 @@
+# Event-only SSL: RVT + next-window occupancy decoder. No RGB/label assets.
+stage: event_ssl
+output_dir: $Work/outputs/v31_event_ssl_pretrain
+resume_overrides: {}
+data:
+  root: $Work/DSEC
+  context_frames: 4
+  frame_interval_s: 0.05
+  event_window_us: 50000
+  event_bins: 10
+  # All valid continuous windows in the fixed train/val sequence splits.
+  train_stride: 1
+  val_stride: 1
+  tolerance_us: 1000
+  horizontal_flip_prob: 0.5
+  batch_size: 1
+  num_workers: 4
+  persistent_workers: true
+  prefetch_factor: 1
+model:
+  event:
+    enabled: true
+    in_channels: 20
+    input_size: [512, 1024]
+    channels: [48, 96, 192, 384]
+    output_stride: 16
+  event_decoder:
+    hidden_dim: 128
+    target_size: [128, 256]
+optimization:
+  # Initial pretraining budget; account for this separately from predictor training.
+  epochs: 20
+  max_steps: -1
+  accumulation_steps: 1
+  lr: 0.0002
+  event_decoder_lr: 0.0002
+  weight_decay: 0.05
+  betas: [0.9, 0.95]
+  scheduler: cosine
+  warmup_fraction: 0.05
+  min_lr: 0.000001
+  clip_grad: 1.0
+  event_focal_gamma: 2.0
+runtime:
+  seed: 42
+  precision: bf16-mixed
+  cpu_threads: 4
+  log_every: 10
+  limit_train_batches: 1.0
+  limit_val_batches: 1.0

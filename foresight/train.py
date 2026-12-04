@@ -1,4 +1,4 @@
-"""Train a v3.1 Predictor or shared Detector; all visible GPUs are used automatically."""
+"""Train a v3.1 Predictor, shared Detector or Event SSL encoder on visible GPUs."""
 
 import argparse
 
@@ -15,8 +15,8 @@ def main(argv=None):
     parser.add_argument("--output-dir", help="Override the configured directory; resume otherwise reuses its run directory")
     args = parser.parse_args(argv)
     config = load_config(args.config)
-    if config.get("stage") not in ("predictor", "detector"):
-        parser.error("Set stage: predictor or stage: detector in the training config")
+    if config.get("stage") not in ("predictor", "detector", "event_ssl"):
+        parser.error("Set stage: predictor, detector or event_ssl in the training config")
     return run(config, stage=config["stage"], resume=args.resume, output_dir=args.output_dir,
                batch_size=args.batch_size)
 

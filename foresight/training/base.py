@@ -9,7 +9,7 @@ from torch import distributed as dist
 from torch.utils.data import DataLoader, DistributedSampler
 
 from ..data.samplers import ValidationSampler
-from ..models.checkpoints import TRAINING_FORMAT, input_spec, validate_forecaster
+from ..models.checkpoints import TRAINING_FORMAT, event_input_spec, input_spec, validate_forecaster
 from .monitoring import validation_scalars, write_validation_report
 
 CHECKPOINT_FORMAT = TRAINING_FORMAT
@@ -31,7 +31,13 @@ class _ForecastTask(LightningModule):
             self.config["optimization"]["rgb_finetune"] = True
         self.save_hyperparameters({"config": self.config})
         data = config["data"]
-        if self.stage == "detector":
+        if self.stage == "event_ssl":
+            from ..models.rvt import RVTEventEncoder
+            event_options = dict(config["model"]["event"])
+            event_options.pop("enabled")
+            self.event_encoder = RVTEventEncoder(feature_dim=768, **event_options)
+            model = self.event_encoder
+        elif self.stage == "detector":
             if forecaster is not None:
                 raise ValueError("Detector training accepts an encoder, not a forecaster")
             if encoder is None:
@@ -65,15 +71,19 @@ class _ForecastTask(LightningModule):
         self.accumulated_examples = 0
         self.last_report = None
         self.last_validation_step = None
-        self.input_spec = input_spec(config, model)
+        self.input_spec = (event_input_spec(config) if self.stage == "event_ssl"
+                           else input_spec(config, model))
 
     def _loader(self, split):
         from ..data import dataset_from_config, collate_rgb
         data = self.config["data"]
         if split not in self.datasets:
             self.datasets[split] = dataset_from_config(
-                self.config, split, future_rgb=True, prediction_frames=1,
-                target_only=self.stage == "detector")
+                self.config, split, future_rgb=self.stage != "event_ssl",
+                future_events=(self.stage == "event_ssl" or
+                               self.config["optimization"].get("event_future_weight", 0.0) > 0),
+                target_only=self.stage == "detector",
+                **({} if self.stage == "event_ssl" else {"prediction_frames": 1}))
         dataset = self.datasets[split]
         if not len(dataset):
             raise ValueError(f"No valid DSEC {split} windows")
@@ -142,7 +152,7 @@ class _ForecastTask(LightningModule):
 
     def _log_validation_report(self):
         for name, value in validation_scalars(self.last_report).items():
-            self.log(name, value, prog_bar=name in ("val_AP", "val_feature_loss"), sync_dist=False)
+            self.log(name, value, prog_bar=name in ("val_AP", "val_feature_loss", "val_event_future_loss"), sync_dist=False)
         if self.global_rank == 0 and self.config.get("output_dir"):
             write_validation_report(self.config["output_dir"], self.last_report,
                                     epoch=self.current_epoch, global_step=self.global_step,
@@ -151,24 +161,30 @@ class _ForecastTask(LightningModule):
     def configure_optimizers(self):
         options = self.config["optimization"]
         betas = tuple(options.get("betas", (0.9, 0.95)))
-        event_encoder = (getattr(self.forecaster, "event_encoder", None)
-                         if self.stage == "predictor" else None)
+        event_encoder = (getattr(self.forecaster, "event_encoder", None) if self.stage == "predictor"
+                         else getattr(self, "event_encoder", None))
+        decoder = getattr(self, "event_decoder", None)
+        decoder_params = list(decoder.parameters()) if decoder is not None else []
         if self.stage == "predictor" and event_encoder is not None:
             event_params = list(event_encoder.parameters())
-            event_ids = {id(p) for p in event_params}
-            main_params = [p for p in self.trainable_parameters() if id(p) not in event_ids]
+            main_params = list(self.forecaster.predictor.parameters())
             if options.get("rgb_finetune", bool(self.config["model"].get("rgb_checkpoint"))):
                 shared, fusion = [], []
                 for name, parameter in self.forecaster.predictor.named_parameters():
                     (fusion if "event_" in name or "gamma" in name else shared).append(parameter)
-                groups = [{"params": shared, "lr": options.get("finetune_lr", 2e-5)},
-                          {"params": fusion, "lr": options.get("fusion_lr", 1e-4)},
-                          {"params": event_params, "lr": options.get("finetune_event_lr", 1e-4)}]
+                groups = [{"params": shared, "lr": options.get("finetune_lr", 2e-5), "name": "predictor"},
+                          {"params": fusion, "lr": options.get("fusion_lr", 1e-4), "name": "event_fusion"},
+                          {"params": event_params, "lr": options.get("finetune_event_lr", 1e-4), "name": "event_encoder"}]
             else:
-                groups = [{"params": main_params, "lr": options["lr"]},
-                          {"params": event_params, "lr": options.get("event_lr", 2e-4)}]
+                groups = [{"params": main_params, "lr": options["lr"], "name": "predictor"},
+                          {"params": event_params, "lr": options.get("event_lr", 2e-4), "name": "event_encoder"}]
+        elif self.stage == "event_ssl":
+            groups = [{"params": list(event_encoder.parameters()), "lr": options["lr"], "name": "event_encoder"}]
         else:
             groups = self.trainable_parameters()
+        if decoder_params:
+            groups.append({"params": decoder_params, "lr": options.get("event_decoder_lr", options["lr"]),
+                           "name": "event_decoder"})
         optimizer = torch.optim.AdamW(groups, lr=options["lr"], betas=betas,
                                       weight_decay=options["weight_decay"])
         schedule = options.get("scheduler", "cosine")
@@ -216,6 +232,8 @@ class _ForecastTask(LightningModule):
         checkpoint["training_spec"] = self._training_spec()
         if self.stage == "predictor":
             checkpoint["forecaster_architecture"] = deepcopy(self.forecaster.architecture)
+        elif self.stage == "event_ssl":
+            checkpoint["event_encoder_architecture"] = deepcopy(self.event_encoder.architecture)
         else:
             checkpoint["encoder_architecture"] = deepcopy(self.encoder.architecture)
 
@@ -226,10 +244,13 @@ class _ForecastTask(LightningModule):
             raise ValueError("Cannot resume a checkpoint from a different training stage")
         if self.stage == "predictor":
             validate_forecaster(checkpoint, self.forecaster)
+        elif self.stage == "event_ssl":
+            if checkpoint.get("event_encoder_architecture") != self.event_encoder.architecture:
+                raise ValueError("Checkpoint Event encoder architecture differs")
         elif checkpoint.get("encoder_architecture") != self.encoder.architecture:
             raise ValueError("Checkpoint DINO encoder architecture differs")
         if checkpoint.get("input_spec") != self.input_spec:
-            raise ValueError("Training checkpoint and configured RGB data/feature protocol differ")
+            raise ValueError("Training checkpoint and configured data/feature protocol differ")
         if checkpoint.get("training_spec") != self._training_spec():
             raise ValueError("Resume requires the saved batch, accumulation, GPU count and training sample selection")
 

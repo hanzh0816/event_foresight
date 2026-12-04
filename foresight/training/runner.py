@@ -43,7 +43,10 @@ def make_trainer(config, stage, *, limit_train_batches=None, limit_val_batches=N
     callbacks = [ValidateAtStepBudget()]
     if limit_val_batches:
         has_head = config["model"].get("detector_checkpoint") or config.get("resume_detector_checkpoint")
-        monitor, mode = ("val_AP", "max") if stage == "detector" or has_head else ("val_feature_loss", "min")
+        if stage == "event_ssl":
+            monitor, mode = "val_event_future_loss", "min"
+        else:
+            monitor, mode = ("val_AP", "max") if stage == "detector" or has_head else ("val_feature_loss", "min")
         callbacks.append(ModelCheckpoint(filename="best", monitor=monitor, mode=mode,
                                          save_on_train_epoch_end=False, **checkpoint_options))
     if limit_val_batches and stage == "predictor":
@@ -89,9 +92,11 @@ def resume_config(config, checkpoint, stage):
             restored["runtime"][key] = config["runtime"][key]
     # Full resume will restore all parameter values. Only the initial asset
     # locations are taken from today's config; no old checkout is required.
-    restored["model"]["encoder_checkpoint"] = config["model"]["encoder_checkpoint"]
+    if stage != "event_ssl":
+        restored["model"]["encoder_checkpoint"] = config["model"]["encoder_checkpoint"]
     restored["model"]["predictor_checkpoint"] = None
     restored["model"]["rgb_checkpoint"] = None
+    restored["model"]["event_checkpoint"] = None
     # A full predictor checkpoint owns its validation head. Do not retain a
     # previous server's external path or add a head from the current defaults.
     restored["model"]["detector_checkpoint"] = None
@@ -115,8 +120,10 @@ def resume_config(config, checkpoint, stage):
 def run(config, *, stage=None, resume=None, output_dir=None, max_steps=None, epochs=None,
         batch_size=None, num_workers=None, limit_train_batches=None, limit_val_batches=None):
     stage = stage or config.get("stage")
-    if stage not in ("predictor", "detector"):
-        raise ValueError("stage must be predictor or detector")
+    if stage not in ("predictor", "detector", "event_ssl"):
+        raise ValueError("stage must be predictor, detector or event_ssl")
+    if resume and batch_size is not None:
+        raise ValueError("Resume uses the saved batch size; do not pass batch_size")
     if not resume and config.get("resume_overrides"):
         raise ValueError("resume_overrides requires --resume")
     if stage == "detector" and any(config["model"].get(key) for key in ("predictor_checkpoint", "rgb_checkpoint")):
@@ -174,7 +181,11 @@ def run(config, *, stage=None, resume=None, output_dir=None, max_steps=None, epo
         torch.set_num_threads(runtime.get("cpu_threads", 4))
         torch.set_float32_matmul_precision("high")
         seed_everything(runtime.get("seed", 42), workers=True)
-        task = PredictorTask(config) if stage == "predictor" else DetectorTask(config)
+        if stage == "event_ssl":
+            from .event_ssl import EventSSLTask
+            task = EventSSLTask(config)
+        else:
+            task = PredictorTask(config) if stage == "predictor" else DetectorTask(config)
         trainer = make_trainer(config, stage, limit_train_batches=limit_train_batches,
                                limit_val_batches=limit_val_batches)
         if trainer.is_global_zero:

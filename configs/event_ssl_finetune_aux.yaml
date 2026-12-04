@@ -1,0 +1,5 @@
+# SSL encoder + decoder initialization -> M1 with both future losses.
+extends: event_future_aux.yaml
+output_dir: $Work/outputs/v31_event_ssl_finetune_aux
+model:
+  event_checkpoint: $Work/outputs/v31_event_ssl_pretrain/checkpoints/best.ckpt

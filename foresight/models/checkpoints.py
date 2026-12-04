@@ -52,6 +52,44 @@ def validate_forecaster(saved, forecaster):
         raise ValueError("Checkpoint DINO World architecture differs")
 
 
+def event_input_spec(config):
+    """Event-only training protocol, without any RGB asset or label dependency."""
+    data = config["data"]
+    event = config["model"]["event"]
+    return {
+        "context_frames": data.get("context_frames", 4),
+        "tolerance_us": data.get("tolerance_us", 1000),
+        "events": dict(bins=data.get("event_bins", 10), window_us=data.get("event_window_us", 50000),
+                       input_size=list(event.get("input_size", [512, 1024])),
+                       representation="polarity-major-count-log1p", coordinates="left_distorted_event",
+                       activity_threshold=data.get("event_activity_threshold", 1)),
+        "event_target": dict(representation="raw-count-occupancy", layout="time-bin-polarity-height-width",
+                             target_size=list(config["model"]["event_decoder"]["target_size"]),
+                             window_us=50000, bins=data.get("event_bins", 10)),
+    }
+
+
+def load_event_initializer(encoder, filename, *, config, decoder=None):
+    """Transfer a causal Event SSL encoder and, when used, its auxiliary decoder."""
+    saved = read_checkpoint(filename)
+    if saved.get("foresight_format") != TRAINING_FORMAT or saved.get("stage") != "event_ssl":
+        raise ValueError("event_checkpoint must be an Event SSL training checkpoint")
+    if saved.get("event_encoder_architecture") != encoder.architecture:
+        raise ValueError("Event initializer and configured RVT architectures differ")
+    # The auxiliary decoder is optional during downstream training.
+    expected_events = dict(bins=config["data"].get("event_bins", 10), window_us=50000,
+                           input_size=list(encoder.input_size), representation="polarity-major-count-log1p",
+                           coordinates="left_distorted_event",
+                           activity_threshold=config["data"].get("event_activity_threshold", 1))
+    if saved.get("input_spec", {}).get("events") != expected_events:
+        raise ValueError("Event initializer uses a different input representation")
+    encoder.load_state_dict(component_state(saved, "event_encoder."), strict=True)
+    if decoder is not None:
+        if saved.get("event_decoder_architecture") != decoder.architecture:
+            raise ValueError("Event initializer and auxiliary decoder architectures differ")
+        decoder.load_state_dict(component_state(saved, "event_decoder."), strict=True)
+
+
 def component_state(saved, prefix):
     state = {name.removeprefix(prefix): value for name, value in saved["state_dict"].items()
              if name.startswith(prefix)}
