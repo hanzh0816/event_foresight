@@ -10,6 +10,7 @@ from torch.utils.data import DataLoader
 
 from ..config import resolve_path
 from ..data import dataset_from_config, collate_rgb
+from ..data.packed_events import collate_events, move_events, zero_events
 from .detection import FutureDetectionEvaluator
 from ..inference.pipeline import load_pipeline, setup_cuda, inference_context
 
@@ -118,14 +119,17 @@ def evaluate(config, *, split=None, manifest=_UNSET, checkpoint=None,
                 history = batch["history_rgb"].to(device, non_blocking=True)
                 events = batch.get("history_events")
                 if event_mode == "mismatched":
-                    events = torch.stack([donor_dataset[donors[m["sample_id"]]]["history_events"] for m in batch["meta"]])
+                    events = collate_events([
+                        donor_dataset[donors[m["sample_id"]]]["history_events"] for m in batch["meta"]])
                 elif event_mode == "bin_reverse":
                     from ..data.events import reverse_event_bins
-                    events = reverse_event_bins(events)
+                    f3 = config["model"]["event"].get("f3")
+                    bins = f3["window_us"] // f3["time_bin_us"] if f3 is not None else None
+                    events = reverse_event_bins(events, bins=bins)
                 elif event_mode == "zero":
-                    events = torch.zeros_like(events)
+                    events = zero_events(events)
                 if events is not None:
-                    events = events.to(device, non_blocking=True)
+                    events = move_events(events, device)
                 features = model.features(history, events, horizon_steps=horizon_steps,
                                           event_off=event_mode == "off", persistence=persistence)
                 predictions = postprocess(model.detector(features))

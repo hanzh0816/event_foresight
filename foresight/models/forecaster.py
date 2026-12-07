@@ -1,4 +1,4 @@
-"""Frozen DINOv2 features, optional RVT encoding and the latent predictor."""
+"""Frozen DINOv2 features, optional Event encoding and the latent predictor."""
 
 from copy import deepcopy
 import math
@@ -40,8 +40,14 @@ class DINOWorldForecaster(nn.Module):
                                             feature_dim=self.feature_dim, **options)
         self.event_encoder = None
         if event_enabled:
-            from .rvt import RVTEventEncoder
-            self.event_encoder = RVTEventEncoder(feature_dim=self.feature_dim, **event_options)
+            f3_options = event_options.pop("f3", None)
+            if f3_options is not None:
+                from .f3 import F3EventEncoder
+                self.event_encoder = F3EventEncoder(
+                    f3_options=f3_options, feature_dim=self.feature_dim, **event_options)
+            else:
+                from .rvt import RVTEventEncoder
+                self.event_encoder = RVTEventEncoder(feature_dim=self.feature_dim, **event_options)
             grid = self.event_encoder.output_grid
             if tuple(grid) not in (self.grid_size, tuple(max(1, x // 2) for x in self.grid_size)):
                 raise ValueError("RVT output grid must equal the RGB grid or its half-resolution compact grid")
@@ -63,7 +69,7 @@ class DINOWorldForecaster(nn.Module):
         if self.event_encoder is None:
             raise ValueError("Event encoding requires event.enabled=True")
         if events is None:
-            raise ValueError("Event-enabled forecasting requires observed event voxels or event_off=True")
+            raise ValueError("Event-enabled forecasting requires observed events or event_off=True")
         return self.event_encoder(events)
 
     def forecast_latents(self, history, events=None, *, context_times, query_times,

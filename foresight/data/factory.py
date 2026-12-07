@@ -11,6 +11,8 @@ def dataset_from_config(config, split, future_rgb=False, *, target_only=False,
     event = config.get("model", {}).get("event", {})
     decoder = config.get("model", {}).get("event_decoder", {})
     if config.get("stage") == "event_ssl":
+        if event.get("f3"):
+            raise ValueError("F3 input is configured for predictor training, not Event SSL pretraining")
         from .event_ssl import EventSSLDataset
         event_size = event.get("input_size", (512, 1024))
         output_stride = event.get("output_stride", 16)
@@ -50,6 +52,7 @@ def dataset_from_config(config, split, future_rgb=False, *, target_only=False,
             event_window_us=data.get("event_window_us", 50000),
             event_activity_threshold=data.get("event_activity_threshold", 1),
             future_events=future_events, event_target_size=decoder.get("target_size", (128, 256)),
+            f3=event.get("f3"),
         )
     elif future_events:
         raise ValueError("Future Event targets require an enabled Event encoder")

@@ -1,4 +1,4 @@
-"""Historical event histograms in the DSEC detection image coordinate system."""
+"""Historical event representations in the DSEC detection image coordinate system."""
 
 import numpy as np
 import torch
@@ -49,7 +49,6 @@ def events_to_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins=10
     require_int(activity_threshold, "activity_threshold", 1)
     height, width = _size(sensor_size)
     out_height, out_width = _size(event_size)
-    grid_height, grid_width = _size(grid_size)
     temporal_bin, x, y, p = _window_coordinates(events, start_us, end_us, bins, sensor_size)
     channels = p * bins + temporal_bin
     flat = (channels * height + y) * width + x
@@ -60,14 +59,44 @@ def events_to_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins=10
     if (out_height, out_width) != (height, width):
         voxel = F.interpolate(voxel.unsqueeze(0), size=(out_height, out_width),
                               mode="bilinear", align_corners=False).squeeze(0)
-    # Pixel centers are mapped to the shared normalized image plane. Count
-    # original events, before log compression and image interpolation.
+    activity = _event_activity(x, y, sensor_size, grid_size, activity_threshold)
+    return voxel, activity
+
+
+def _event_activity(x, y, sensor_size, grid_size, activity_threshold):
+    """Count original events on the shared RGB patch grid before compression."""
+    height, width = _size(sensor_size)
+    grid_height, grid_width = _size(grid_size)
     patch_x = ((2 * x + 1) * grid_width) // (2 * width)
     patch_y = ((2 * y + 1) * grid_height) // (2 * height)
     patch_counts = np.bincount(patch_y * grid_width + patch_x,
                                minlength=grid_height * grid_width)
-    activity = torch.from_numpy(patch_counts >= activity_threshold)
-    return voxel, activity
+    return torch.from_numpy(patch_counts >= activity_threshold)
+
+
+def events_to_packed(events, start_us, end_us, *, time_bin_us=1000,
+                     sensor_size=(HEIGHT, WIDTH), grid_size=(32, 64), activity_threshold=1):
+    """Return [N,5] int64 (x,y,time_bin,polarity,count) and patch activity.
+
+    Time bins advance from the observed window's start. Repeated events at
+    identical coordinates, time bin and polarity are coalesced with their full
+    counts; no log compression, spatial resizing or event subsampling is used.
+    """
+    height, width = _size(sensor_size)
+    bins = (end_us - start_us) // time_bin_us
+    temporal_bin, x, y, p = _window_coordinates(events, start_us, end_us, bins, sensor_size)
+    flat = ((temporal_bin * 2 + p) * height + y) * width + x
+    occupied, counts = np.unique(flat, return_counts=True)
+    packed = np.empty((len(occupied), 5), dtype=np.int64)
+    packed[:, 0] = occupied % width
+    occupied = occupied // width
+    packed[:, 1] = occupied % height
+    occupied = occupied // height
+    packed[:, 2] = occupied // 2
+    packed[:, 3] = occupied % 2
+    packed[:, 4] = counts
+    activity = _event_activity(x, y, sensor_size, grid_size, activity_threshold)
+    return torch.from_numpy(packed), activity
 
 
 def events_to_occupancy(events, start_us, end_us, target_size=(128, 256), *, bins=10,
@@ -88,7 +117,7 @@ def events_to_occupancy(events, start_us, end_us, target_size=(128, 256), *, bin
 
 
 def load_event_windows(stream, times, *, event_size, bins, window_us, grid_size,
-                       activity_threshold, future_target_size=None):
+                       activity_threshold, future_target_size=None, f3=None):
     """Encode observed windows and optionally label the following intervals.
 
     Cached raw slices serve both roles when endpoints match exactly. Future
@@ -104,17 +133,26 @@ def load_event_windows(stream, times, *, event_size, bins, window_us, grid_size,
             raw_windows[key] = stream.read_events(start, stop)
         return raw_windows[key]
 
-    voxels, activities = [], []
+    windows, activities = [], []
     for timestamp in times:
         stop = int(timestamp)
         start = stop - window_us
-        voxel, activity = events_to_voxel(
-            read(start, stop), start, stop, event_size, bins=bins, grid_size=grid_size,
-            activity_threshold=activity_threshold,
-        )
-        voxels.append(voxel)
+        raw_events = read(start, stop)
+        if f3:
+            window, activity = events_to_packed(
+                raw_events, start, stop, time_bin_us=f3["time_bin_us"],
+                sensor_size=f3["sensor_size"], grid_size=grid_size,
+                activity_threshold=activity_threshold,
+            )
+        else:
+            window, activity = events_to_voxel(
+                raw_events, start, stop, event_size, bins=bins, grid_size=grid_size,
+                activity_threshold=activity_threshold,
+            )
+        windows.append(window)
         activities.append(activity)
-    result = {"history_events": torch.stack(voxels), "event_activity": torch.stack(activities)}
+    result = {"history_events": windows if f3 else torch.stack(windows),
+              "event_activity": torch.stack(activities)}
     if future_target_size is not None:
         result["future_event_target"] = torch.stack([
             events_to_occupancy(read(int(time), int(time) + window_us),
@@ -125,7 +163,19 @@ def load_event_windows(stream, times, *, event_size, bins, window_us, grid_size,
 
 
 def reverse_event_bins(voxels, bins=None):
-    """Reverse temporal bins within each polarity, preserving all other axes."""
+    """Reverse within-window time for voxels or a packed batch, keeping polarity.
+
+    Packed inputs require the configured window_us // time_bin_us as bins.
+    Sparse observations need not contain the first or last temporal bin.
+    """
+    if isinstance(voxels, list):
+        require_int(bins, "bins", 1)
+        reversed_steps = []
+        for step in voxels:
+            events = step["events"].clone()
+            events[:, 2] = bins - 1 - events[:, 2]
+            reversed_steps.append({**step, "events": events})
+        return reversed_steps
     if voxels.ndim < 3:
         raise ValueError("Event voxels must end in [2*bins,height,width]")
     channels, height, width = voxels.shape[-3:]
@@ -147,7 +197,7 @@ class EventRGBDataset(RGBDataset):
 
     def __init__(self, *args, event_bins=10, event_size=(512, 1024),
                  event_window_us=50000, event_activity_threshold=1, future_events=False,
-                 event_target_size=(128, 256), **kwargs):
+                 event_target_size=(128, 256), f3=None, **kwargs):
         require_int(event_bins, "event_bins", 1)
         if event_bins not in (5, 10):
             raise ValueError("v3.1 supports 10 event bins or the 5-bin ablation")
@@ -160,6 +210,16 @@ class EventRGBDataset(RGBDataset):
         self.event_activity_threshold = int(event_activity_threshold)
         self.future_events = future_events
         self.event_target_size = _size(event_target_size)
+        self.f3 = None
+        if f3:
+            sensor_size = _size(f3["sensor_size"])
+            time_bin_us = f3["time_bin_us"]
+            require_int(time_bin_us, "f3.time_bin_us", 1)
+            if sensor_size != (HEIGHT, WIDTH):
+                raise ValueError("F3 requires the native DSEC sensor_size=[480,640]")
+            if f3["window_us"] != event_window_us or event_window_us % time_bin_us:
+                raise ValueError("F3 window_us must match event_window_us and be divisible by time_bin_us")
+            self.f3 = {"sensor_size": sensor_size, "time_bin_us": int(time_bin_us)}
         self._event_streams = {}
         super().__init__(*args, **kwargs)
         self._event_handles = H5HandleCache(max_open=max(1, len(self.sequences)))
@@ -216,9 +276,14 @@ class EventRGBDataset(RGBDataset):
             window_us=self.event_window_us, grid_size=self.grid_size,
             activity_threshold=self.event_activity_threshold,
             future_target_size=self.event_target_size if self.future_events else None,
+            f3=self.f3,
         ))
         if sample["meta"]["horizontal_flipped"]:
-            sample["history_events"] = sample["history_events"].flip(-1)
+            if self.f3:
+                for window in sample["history_events"]:
+                    window[:, 0] = WIDTH - 1 - window[:, 0]
+            else:
+                sample["history_events"] = sample["history_events"].flip(-1)
             sample["event_activity"] = sample["event_activity"].reshape(
                 self.context_frames, *self.grid_size).flip(-1).flatten(1)
             if self.future_events:

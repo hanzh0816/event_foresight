@@ -146,10 +146,28 @@ def load_config(filename, _seen=None):
         bins = data.setdefault("event_bins", 10)
         if type(bins) is not int or bins < 1:
             raise ValueError("event_bins must be a positive integer")
-        event.setdefault("in_channels", 2 * bins)
+        f3 = event.get("f3")
+        if f3 is not None:
+            if not isinstance(f3, dict):
+                raise ValueError("model.event.f3 must be a mapping")
+            f3.setdefault("sensor_size", [480, 640])
+            f3.setdefault("window_us", 50000)
+            f3.setdefault("time_bin_us", 1000)
+            f3.setdefault("output_channels", 32)
+            if tuple(f3["sensor_size"]) != (480, 640):
+                raise ValueError("DSEC F3 uses the native 480x640 Event plane")
+            if f3["window_us"] != 50000 or data.get("event_window_us", 50000) != 50000:
+                raise ValueError("DSEC F3 uses the same 50 ms windows as M1")
+            resolution = f3["time_bin_us"]
+            if type(resolution) is not int or resolution < 1 or 50000 % resolution:
+                raise ValueError("f3.time_bin_us must be a positive integer divisor of 50000")
+            input_channels = f3["output_channels"]
+        else:
+            input_channels = 2 * bins
+        event.setdefault("in_channels", input_channels)
         event.setdefault("input_size", [512, 1024])
-        if event["in_channels"] != 2 * bins:
-            raise ValueError("RVT input channels must equal 2 * event_bins")
+        if event["in_channels"] != input_channels:
+            raise ValueError("RVT input channels must match F3 output_channels or 2 * event_bins")
         if tuple(event["input_size"]) != tuple((x // 14) * 16 for x in size):
             raise ValueError("Event input must align its stride-16 grid with the RGB patch grid")
         if model.get("rgb_checkpoint"):
@@ -158,6 +176,8 @@ def load_config(filename, _seen=None):
     elif model.get("rgb_checkpoint"):
         raise ValueError("rgb_checkpoint initializes an Event-RGB model")
     ssl_stage = config.get("stage") == "event_ssl"
+    if event.get("f3") is not None and (ssl_stage or model.get("event_checkpoint")):
+        raise ValueError("F3 uses direct predictor training, without an Event SSL initializer")
     options = config["optimization"]
     event_weight = options.get("event_future_weight", 0.0)
     focal_gamma = options.get("event_focal_gamma", 2.0)

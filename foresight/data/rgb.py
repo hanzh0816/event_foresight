@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image
 import torch
 from .definitions import DEFAULT_SPLITS, HEIGHT, WIDTH, require_int
+from .packed_events import collate_events
 from .reader import RGBSequenceReader
 
 
@@ -197,5 +198,6 @@ def collate_rgb(samples):
         if any(present) and not all(present):
             raise ValueError(f"Cannot mix samples with and without {key}")
         if all(present):
-            batch[key] = torch.stack([sample[key] for sample in samples])
+            values = [sample[key] for sample in samples]
+            batch[key] = collate_events(values) if key == "history_events" else torch.stack(values)
     return batch

@@ -1,4 +1,4 @@
-"""Predict future detections from historical RGB and optional event voxels."""
+"""Predict future detections from historical RGB and optional event observations."""
 
 import argparse
 
@@ -10,7 +10,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--config", required=True)
     parser.add_argument("--images", nargs="+", required=True)
-    parser.add_argument("--events", help="Preprocessed history .npy [T,2*bins,H,W], using the training coordinate/bin contract")
+    parser.add_argument("--events", help="Voxel .npy [T,2*bins,H,W], or F3 .npz with window_0...window_T-1 [N,5] arrays")
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
     config = load_config(args.config)

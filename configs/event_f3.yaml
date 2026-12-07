@@ -1,0 +1,28 @@
+# F3-style learned Event representation + RVT, trained directly by RGB future loss.
+extends: event_no_align.yaml
+output_dir: $Work/outputs/v31_event_f3
+data:
+  event_window_us: 50000
+model:
+  event_checkpoint: null
+  rgb_checkpoint: null
+  predictor_checkpoint: null
+  event:
+    in_channels: 32
+    f3:
+      sensor_size: [480, 640]
+      window_us: 50000
+      time_bin_us: 1000
+      levels: 4
+      features_per_level: 2
+      base_resolution: [8, 8, 1]
+      max_resolution: [160, 120, 20]
+      table_size: 524288
+      output_channels: 32
+      depth: 6
+      expansion: 2
+      event_chunk_size: 65536
+      activation_checkpointing: true
+optimization:
+  align_weight: 0.0
+  event_future_weight: 0.0

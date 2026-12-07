@@ -44,6 +44,15 @@ def input_spec(config, model):
                               representation="polarity-major-count-log1p",
                               coordinates="left_distorted_event",
                               activity_threshold=data.get("event_activity_threshold", 1))
+        f3 = config["model"]["event"].get("f3")
+        if f3 is not None:
+            spec["events"].pop("bins")
+            spec["events"].update(
+                representation="coalesced-xy-time-bin-polarity-count",
+                sensor_size=list(f3.get("sensor_size", [480, 640])),
+                time_bin_us=f3.get("time_bin_us", 1000),
+                time_encoding="bin-center-age-relative-to-window-end",
+            )
     return spec
 
 

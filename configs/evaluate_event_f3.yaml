@@ -1,0 +1,7 @@
+# Same DINO feature space and frozen detection head as the M1 comparison.
+extends: event_f3.yaml
+model:
+  predictor_checkpoint: $Work/outputs/v31_event_f3/checkpoints/best.ckpt
+  detector_checkpoint: $Work/outputs/v31_detector/checkpoints/best.ckpt
+evaluation:
+  output: $Work/outputs/v31_event_f3_val.json
