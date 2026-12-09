@@ -1,0 +1,8 @@
+# Optional M1 beta=1 evaluation using the existing best-checkpoint convention.
+extends: event_no_align.yaml
+model:
+  predictor_checkpoint: $Work/outputs/v31_m1/checkpoints/best.ckpt
+  detector_checkpoint: $Work/outputs/v31_detector/checkpoints/best.ckpt
+evaluation:
+  split: val
+  output: $Work/outputs/v31_m1_val.json

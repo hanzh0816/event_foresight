@@ -1,0 +1,5 @@
+# M1 beta ablation: fresh training, changing only SmoothL1 beta and output path.
+extends: event_no_align.yaml
+output_dir: $Work/outputs/v31_m1_beta01
+optimization:
+  smooth_l1_beta: 0.1

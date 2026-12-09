@@ -1,0 +1,8 @@
+# M1 beta=0.1 evaluation using best.ckpt and the existing shared detector.
+extends: event_no_align_beta01.yaml
+model:
+  predictor_checkpoint: $Work/outputs/v31_m1_beta01/checkpoints/best.ckpt
+  detector_checkpoint: $Work/outputs/v31_detector/checkpoints/best.ckpt
+evaluation:
+  split: val
+  output: $Work/outputs/v31_m1_beta01_val.json

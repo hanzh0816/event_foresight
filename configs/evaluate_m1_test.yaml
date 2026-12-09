@@ -1,0 +1,4 @@
+extends: evaluate_m1.yaml
+evaluation:
+  split: test
+  output: $Work/outputs/v31_m1_test.json
