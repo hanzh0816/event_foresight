@@ -1,0 +1,6 @@
+# M1 beta=0.1: output residual only; queries remain learned constants.
+extends: event_no_align_beta01.yaml
+output_dir: $Work/outputs/v31_m1_beta01_residual
+model:
+  predictor:
+    output_mode: residual

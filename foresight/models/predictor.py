@@ -11,7 +11,8 @@ from .attention import CrossAttentionBlock, rope_3d_tables
 
 PREDICTOR_DEFAULTS = dict(hidden_dim=768, depth=8, heads=12, mlp_ratio=4.0,
                           dropout=0.0, query_chunk_size=1024, drop_path=0.0,
-                          event_enabled=False, event_layers=None, gate_init=0.1)
+                          event_enabled=False, event_layers=None, gate_init=0.1,
+                          output_mode="absolute")
 
 
 class DINOWorldPredictor(nn.Module):
@@ -28,7 +29,8 @@ class DINOWorldPredictor(nn.Module):
     def __init__(self, grid_size=(32, 64), history_length=4, feature_dim=768,
                  hidden_dim=768, depth=8, heads=12, mlp_ratio=4.0, dropout=0.0,
                  query_chunk_size=1024, drop_path=0.0,
-                 event_enabled=False, event_layers=None, gate_init=0.1):
+                 event_enabled=False, event_layers=None, gate_init=0.1,
+                 output_mode="absolute"):
         super().__init__()
         if len(grid_size) != 2 or any(type(x) is not int or x < 1 for x in grid_size):
             raise ValueError("grid_size must contain two positive integers")
@@ -44,6 +46,8 @@ class DINOWorldPredictor(nn.Module):
             raise ValueError("query_chunk_size must be a nonnegative integer")
         if type(event_enabled) is not bool or not math.isfinite(gate_init):
             raise ValueError("event_enabled must be bool and gate_init must be finite")
+        if output_mode not in ("absolute", "residual"):
+            raise ValueError("output_mode must be absolute or residual")
         if event_layers is None:
             event_layers = list(range(1, depth + 1)) if event_enabled else []
         else:
@@ -56,6 +60,7 @@ class DINOWorldPredictor(nn.Module):
         self.history_length, self.feature_dim = history_length, feature_dim
         self.query_chunk_size = query_chunk_size
         self.event_enabled = event_enabled
+        self.output_mode = output_mode
         self.activation_checkpointing = False
         # Chunk sizes/checkpointing change execution, not the model's weights.
         self.architecture = dict(grid_size=list(grid_size), history_length=history_length,
@@ -64,6 +69,10 @@ class DINOWorldPredictor(nn.Module):
                                  drop_path=float(drop_path),
                                  event_enabled=event_enabled, event_layers=sorted(event_layers),
                                  rope="periods-1e-2-to-1e2-2pi-tyx-16-24-24-patch-centers-v31")
+        # Keep legacy absolute-output checkpoint metadata unchanged. Residual
+        # weights have the same shapes but different semantics, so tag them.
+        if output_mode != "absolute":
+            self.architecture["output_mode"] = output_mode
         self.context_proj = nn.Sequential(nn.Linear(feature_dim, hidden_dim), nn.LayerNorm(hidden_dim))
         self.event_proj = (nn.Linear(feature_dim, hidden_dim) if feature_dim != hidden_dim
                            else nn.Identity()) if event_enabled else None
@@ -76,6 +85,18 @@ class DINOWorldPredictor(nn.Module):
             for index in range(depth)])
         self.norm = nn.LayerNorm(hidden_dim)
         self.output_proj = nn.Linear(hidden_dim, feature_dim)
+        if output_mode == "residual":
+            nn.init.zeros_(self.output_proj.weight)
+            nn.init.zeros_(self.output_proj.bias)
+
+    @staticmethod
+    def _history_anchor(history, context_times, observation_times):
+        """Gather each query's latest observed RGB, never a later context frame."""
+        indices = torch.searchsorted(context_times.detach().contiguous(),
+                                     observation_times.detach().contiguous(), right=True) - 1
+        if (indices < 0).any():
+            raise ValueError("Residual prediction requires an observed RGB frame at every cutoff")
+        return history.index_select(1, indices.to(history.device))
 
     def _coordinates(self, times, grid_size=None):
         height, width = grid_size or self.grid_size
@@ -141,13 +162,20 @@ class DINOWorldPredictor(nn.Module):
                 query = checkpoint(block, *args, use_reentrant=False)
             else:
                 query = block(*args)
-        return self.output_proj(self.norm(query)).reshape(
+        prediction = self.output_proj(self.norm(query)).reshape(
             history.shape[0], len(query_times), spatial, self.feature_dim)
+        if self.output_mode == "residual":
+            # Add raw DINO features after all normalization/projection. During
+            # rollout, history already includes previous predictions.
+            prediction = self._history_anchor(history, context_times, observation_times) + prediction
+        return prediction
 
     def predict_at(self, history, context_times, query_times, *, observation_times=None,
                    event_context=None, event_times=None, event_grid_size=None, event_off=False):
         if observation_times is None:
             indices = torch.searchsorted(context_times, query_times, right=False) - 1
+            if self.output_mode == "residual" and (indices < 0).any():
+                raise ValueError("Residual prediction requires RGB context before every query")
             observation_times = context_times[indices]
         events, event_times, event_grid = self._event_inputs(
             event_context, event_times, event_grid_size, context_times, event_off)

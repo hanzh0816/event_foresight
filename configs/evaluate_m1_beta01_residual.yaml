@@ -1,0 +1,7 @@
+extends: event_no_align_beta01_residual.yaml
+model:
+  predictor_checkpoint: $Work/outputs/v31_m1_beta01_residual/checkpoints/best.ckpt
+  detector_checkpoint: $Work/outputs/v31_detector/checkpoints/best.ckpt
+evaluation:
+  split: val
+  output: $Work/outputs/v31_m1_beta01_residual_val.json

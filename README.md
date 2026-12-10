@@ -4,6 +4,8 @@
 
 M1 的 `SmoothL1(beta=0.1)` 单变量实验见 [训练与验证说明](docs/m1-beta01.md)：新增独立训练配置与使用 `best.ckpt` 的 val/test 评测配置。
 
+本分支的 [M1 输出残差实验](docs/m1-residual.md) 在 beta=0.1 上保留常量 query，仅将输出改为最近可见 RGB 特征加预测残差，提供独立训练与 val/test 配置。
+
 实现以项目 v3.1 设计为准。架构、监督、消融与验证记录见 [docs/v31.md](docs/v31.md)。2026-11-27 的实现已在 Delta 完成真实 DSEC 的 batch 1/3 BF16 前向、反向与因果性检查。2026-11-28 在 Delta 用合成特征对比完整 K/V＋mask 与可见 K/V 前缀，8 层 M2 predictor 的前向＋反向耗时下降约 58%–60%；不含 DINO、RVT 和数据读取。其他训练效率调整仅完成静态审查；未启动训练或评测 AP。
 
 ## 安装、权重与数据
