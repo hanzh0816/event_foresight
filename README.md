@@ -4,6 +4,8 @@
 
 M1 的 `SmoothL1(beta=0.1)` 单变量实验见 [训练与验证说明](docs/m1-beta01.md)：新增独立训练配置与使用 `best.ckpt` 的 val/test 评测配置。
 
+本分支 `codex/m1-history-query` 在 M1 beta=0.1 上单独实验历史特征 query 初始化，保持绝对输出。配置与因果边界见 [历史 query 实验](docs/m1-history-query.md)。
+
 实现以项目 v3.1 设计为准。架构、监督、消融与验证记录见 [docs/v31.md](docs/v31.md)。2026-11-27 的实现已在 Delta 完成真实 DSEC 的 batch 1/3 BF16 前向、反向与因果性检查。2026-11-28 在 Delta 用合成特征对比完整 K/V＋mask 与可见 K/V 前缀，8 层 M2 predictor 的前向＋反向耗时下降约 58%–60%；不含 DINO、RVT 和数据读取。其他训练效率调整仅完成静态审查；未启动训练或评测 AP。
 
 ## 安装、权重与数据

@@ -105,9 +105,10 @@ def test_sequence_prediction_cannot_read_same_time_or_future_context(target_inde
     assert torch.count_nonzero(differentiable_history.grad[:, unavailable:]) == 0
 
 
-def test_query_time_changes_prediction_even_with_identical_visible_context():
+@pytest.mark.parametrize('query_init', ['learned', 'history'])
+def test_query_time_changes_prediction_even_with_identical_visible_context(query_init):
     torch.manual_seed(23)
-    predictor = small_predictor().eval()
+    predictor = small_predictor(query_init=query_init).eval()
     history = torch.randn(1, 4, 6, 12)
     times = torch.tensor([0., .05, .10, .15])
     predictions = predictor.predict_at(history, times, torch.tensor([.17, .19]))
@@ -117,9 +118,10 @@ def test_query_time_changes_prediction_even_with_identical_visible_context():
                                predictions[:, 0])
 
 
-def test_rollout_feeds_predictions_back_and_keeps_gradient_path():
+@pytest.mark.parametrize('query_init', ['learned', 'history'])
+def test_rollout_feeds_predictions_back_and_keeps_gradient_path(query_init):
     torch.manual_seed(31)
-    predictor = small_predictor().eval()
+    predictor = small_predictor(query_init=query_init).eval()
     history = torch.randn(2, 4, 6, 12, requires_grad=True)
     timing = regular_timing().forecast_kwargs(horizon_steps=3)
     actual = predictor.rollout(history, **timing)
@@ -138,9 +140,10 @@ def test_rollout_feeds_predictions_back_and_keeps_gradient_path():
 
 
 @pytest.mark.parametrize('autocast_dtype', [None, torch.bfloat16])
-def test_activation_checkpointing_matches_outputs_and_all_gradients(autocast_dtype):
+@pytest.mark.parametrize('query_init', ['learned', 'history'])
+def test_activation_checkpointing_matches_outputs_and_all_gradients(autocast_dtype, query_init):
     torch.manual_seed(37)
-    plain = small_predictor().train()
+    plain = small_predictor(query_init=query_init).train()
     recompute = deepcopy(plain)
     recompute.activation_checkpointing = True
     history = torch.randn(2, 4, 6, 12, requires_grad=True)
@@ -225,19 +228,22 @@ class TinyBackbone(nn.Module):
         return (features,)
 
 
-def tiny_forecaster(checkpoint):
+def tiny_forecaster(checkpoint, **options):
     return DINOWorldForecaster(
         checkpoint, image_size=(28, 42), history_length=4, encoder_chunk_size=1,
-        predictor_options=dict(hidden_dim=64, heads=1, depth=2, mlp_ratio=2., query_chunk_size=0))
+        predictor_options=dict(hidden_dim=64, heads=1, depth=2, mlp_ratio=2., query_chunk_size=0,
+                               **options))
 
 
-def test_forecaster_strictly_loads_frozen_last_layer_tokens_without_pca(tmp_path, monkeypatch):
+@pytest.mark.parametrize('query_init', ['learned', 'history'])
+def test_forecaster_strictly_loads_frozen_last_layer_tokens_without_pca(tmp_path, monkeypatch, query_init):
     monkeypatch.setattr(encoder, 'vit_base', TinyBackbone)
     path = tmp_path / 'encoder.pth'
     state = TinyBackbone().state_dict()
     state['scale'].add_(.125)
     torch.save(state, path)
-    model = tiny_forecaster(path).train()
+    model = tiny_forecaster(path, query_init=query_init).train()
+    assert model.predictor.query_init == query_init
     assert model.predictor.training and not model.encoder.training
     assert all(not parameter.requires_grad for parameter in model.encoder.parameters())
     assert all(parameter.requires_grad for parameter in model.predictor.parameters())
@@ -296,10 +302,11 @@ def test_v31_defaults_and_optional_event_layer_selection():
         small_predictor(event_enabled=True, event_layers=[0])
 
 
+@pytest.mark.parametrize('query_init', ['learned', 'history'])
 @pytest.mark.parametrize('target_index', [0, 1, 2])
-def test_parallel_predictions_exclude_future_rgb_and_event_values_and_gradients(target_index):
+def test_parallel_predictions_exclude_future_rgb_and_event_values_and_gradients(target_index, query_init):
     torch.manual_seed(61)
-    predictor = small_predictor(event_enabled=True).eval()
+    predictor = small_predictor(event_enabled=True, query_init=query_init).eval()
     history = torch.randn(2, 4, 6, 12, requires_grad=True)
     events = torch.randn(2, 4, 6, 12, requires_grad=True)
     original = predictor.predict_sequence(history, event_context=events, **regular_timing().sequence_kwargs())

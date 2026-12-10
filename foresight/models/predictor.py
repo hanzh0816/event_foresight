@@ -11,7 +11,8 @@ from .attention import CrossAttentionBlock, rope_3d_tables
 
 PREDICTOR_DEFAULTS = dict(hidden_dim=768, depth=8, heads=12, mlp_ratio=4.0,
                           dropout=0.0, query_chunk_size=1024, drop_path=0.0,
-                          event_enabled=False, event_layers=None, gate_init=0.1)
+                          event_enabled=False, event_layers=None, gate_init=0.1,
+                          query_init="learned")
 
 
 class DINOWorldPredictor(nn.Module):
@@ -28,7 +29,8 @@ class DINOWorldPredictor(nn.Module):
     def __init__(self, grid_size=(32, 64), history_length=4, feature_dim=768,
                  hidden_dim=768, depth=8, heads=12, mlp_ratio=4.0, dropout=0.0,
                  query_chunk_size=1024, drop_path=0.0,
-                 event_enabled=False, event_layers=None, gate_init=0.1):
+                 event_enabled=False, event_layers=None, gate_init=0.1,
+                 query_init="learned"):
         super().__init__()
         if len(grid_size) != 2 or any(type(x) is not int or x < 1 for x in grid_size):
             raise ValueError("grid_size must contain two positive integers")
@@ -42,6 +44,8 @@ class DINOWorldPredictor(nn.Module):
             raise ValueError("dropout and drop_path must lie in [0,1)")
         if type(query_chunk_size) is not int or query_chunk_size < 0:
             raise ValueError("query_chunk_size must be a nonnegative integer")
+        if query_init not in ("learned", "history"):
+            raise ValueError("query_init must be learned or history")
         if type(event_enabled) is not bool or not math.isfinite(gate_init):
             raise ValueError("event_enabled must be bool and gate_init must be finite")
         if event_layers is None:
@@ -56,6 +60,7 @@ class DINOWorldPredictor(nn.Module):
         self.history_length, self.feature_dim = history_length, feature_dim
         self.query_chunk_size = query_chunk_size
         self.event_enabled = event_enabled
+        self.query_init = query_init
         self.activation_checkpointing = False
         # Chunk sizes/checkpointing change execution, not the model's weights.
         self.architecture = dict(grid_size=list(grid_size), history_length=history_length,
@@ -64,11 +69,16 @@ class DINOWorldPredictor(nn.Module):
                                  drop_path=float(drop_path),
                                  event_enabled=event_enabled, event_layers=sorted(event_layers),
                                  rope="periods-1e-2-to-1e2-2pi-tyx-16-24-24-patch-centers-v31")
+        # Omit the default to retain the original checkpoint architecture contract.
+        if query_init != "learned":
+            self.architecture["query_init"] = query_init
         self.context_proj = nn.Sequential(nn.Linear(feature_dim, hidden_dim), nn.LayerNorm(hidden_dim))
         self.event_proj = (nn.Linear(feature_dim, hidden_dim) if feature_dim != hidden_dim
                            else nn.Identity()) if event_enabled else None
         self.query_token = nn.Parameter(torch.empty(1, 1, hidden_dim))
         nn.init.normal_(self.query_token, std=0.02)
+        self.history_query_proj = (nn.Linear(feature_dim, hidden_dim) if feature_dim != hidden_dim
+                                   else nn.Identity()) if query_init == "history" else None
         rates = torch.linspace(0, drop_path, depth).tolist()
         self.blocks = nn.ModuleList([
             CrossAttentionBlock(hidden_dim, heads, mlp_ratio, dropout,
@@ -134,6 +144,15 @@ class DINOWorldPredictor(nn.Module):
             if event_context is not None else None)
         context = self.context_proj(history.flatten(1, 2))
         query = self.query_token.expand(history.shape[0], len(query_times) * spatial, -1)
+        if self.query_init == "history":
+            # Each teacher-forced target has its own cutoff; history[:, -1]
+            # would leak later RGB frames into earlier parallel predictions.
+            indices = torch.searchsorted(context_times.contiguous(),
+                                         observation_times.contiguous(), right=True) - 1
+            if (indices < 0).any():
+                raise ValueError("history query initialization requires RGB at or before every observation cutoff")
+            anchors = history.index_select(1, indices.to(history.device)).flatten(1, 2)
+            query = self.history_query_proj(anchors) + query
         for block in self.blocks:
             args = (query, context, query_rope, context_rope, rgb_prefixes,
                     spatial_rope, self.query_chunk_size, events, event_rope, event_prefixes)
@@ -148,6 +167,8 @@ class DINOWorldPredictor(nn.Module):
                    event_context=None, event_times=None, event_grid_size=None, event_off=False):
         if observation_times is None:
             indices = torch.searchsorted(context_times, query_times, right=False) - 1
+            if self.query_init == "history" and (indices < 0).any():
+                raise ValueError("history query initialization requires RGB before every query timestamp")
             observation_times = context_times[indices]
         events, event_times, event_grid = self._event_inputs(
             event_context, event_times, event_grid_size, context_times, event_off)

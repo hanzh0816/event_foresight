@@ -1,0 +1,7 @@
+# M1 beta=0.1: initialize each query from its latest causally visible RGB feature.
+# Absolute output prediction is unchanged; this is independent of output residuals.
+extends: event_no_align_beta01.yaml
+output_dir: $Work/outputs/v31_m1_beta01_history_query
+model:
+  predictor:
+    query_init: history
