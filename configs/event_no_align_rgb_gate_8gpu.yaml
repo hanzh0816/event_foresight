@@ -1,0 +1,5 @@
+# Select eight GPUs with CUDA_VISIBLE_DEVICES; batch/workers below are per GPU.
+extends: event_no_align_rgb_gate.yaml
+data:
+  batch_size: 8
+  num_workers: 16

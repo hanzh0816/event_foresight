@@ -1,0 +1,7 @@
+# M1 beta=0.1 with identity-initialized RGB-conditioned Event channel gating.
+extends: event_no_align_beta01.yaml
+output_dir: $Work/outputs/v31_m1_rgb_event_gate
+model:
+  predictor:
+    event_conditioning: rgb_gate
+    event_conditioning_dim: 128

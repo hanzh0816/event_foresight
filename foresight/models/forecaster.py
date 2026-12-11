@@ -45,6 +45,8 @@ class DINOWorldForecaster(nn.Module):
             grid = self.event_encoder.output_grid
             if tuple(grid) not in (self.grid_size, tuple(max(1, x // 2) for x in self.grid_size)):
                 raise ValueError("RVT output grid must equal the RGB grid or its half-resolution compact grid")
+            if self.predictor.event_conditioner is not None and tuple(grid) != self.grid_size:
+                raise ValueError("RGB Event conditioning requires matching RGB and Event grids")
         self.architecture = dict(model="dino-world-v31", encoder=deepcopy(self.encoder.architecture),
                                  predictor=deepcopy(self.predictor.architecture),
                                  event_encoder=(deepcopy(self.event_encoder.architecture)

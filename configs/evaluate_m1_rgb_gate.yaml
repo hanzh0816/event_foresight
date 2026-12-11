@@ -1,0 +1,9 @@
+# Full validation with the gated M1 best.ckpt and the shared v3.1 detector.
+extends: event_no_align_rgb_gate.yaml
+model:
+  predictor_checkpoint: $Work/outputs/v31_m1_rgb_event_gate/checkpoints/best.ckpt
+  detector_checkpoint: $Work/outputs/v31_detector/checkpoints/best.ckpt
+evaluation:
+  split: val
+  event_mode: correct
+  output: $Work/outputs/v31_m1_rgb_event_gate_val.json

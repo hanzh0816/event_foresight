@@ -1,0 +1,4 @@
+extends: evaluate_m1_rgb_gate.yaml
+evaluation:
+  event_mode: zero
+  output: $Work/outputs/v31_m1_rgb_event_gate_val_zero.json

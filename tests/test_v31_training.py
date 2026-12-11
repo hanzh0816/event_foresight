@@ -47,14 +47,15 @@ class TinyEventForecaster(nn.Module):
     grid_size = (1, 2)
     feature_space = "tiny-v31-frozen-features"
 
-    def __init__(self, *, event_enabled=True, gate_init=0.1):
+    def __init__(self, *, event_enabled=True, gate_init=0.1, event_conditioning="none"):
         super().__init__()
         self.encoder = nn.Linear(3, self.feature_dim)
         self.event_encoder = TinyEvents() if event_enabled else None
         self.predictor = DINOWorldPredictor(
             grid_size=self.grid_size, history_length=self.history_length,
             feature_dim=self.feature_dim, hidden_dim=64, depth=2, heads=1,
-            mlp_ratio=2., query_chunk_size=0, event_enabled=event_enabled, gate_init=gate_init)
+            mlp_ratio=2., query_chunk_size=0, event_enabled=event_enabled, gate_init=gate_init,
+            event_conditioning=event_conditioning, event_conditioning_dim=4)
         self.architecture = dict(model="tiny-v31", image_size=list(self.image_size),
                                  feature_space=self.feature_space,
                                  predictor=deepcopy(self.predictor.architecture),
@@ -209,9 +210,10 @@ def rgb_checkpoint(tmp_path):
     return rgb, path, payload
 
 
-def test_rgb_transfer_preserves_predictions_and_only_adds_zero_gated_event_modules(tmp_path):
+@pytest.mark.parametrize("conditioning", ["none", "rgb_gate"])
+def test_rgb_transfer_preserves_predictions_and_only_adds_zero_gated_event_modules(tmp_path, conditioning):
     rgb, path, _ = rgb_checkpoint(tmp_path)
-    event = TinyEventForecaster().eval()
+    event = TinyEventForecaster(event_conditioning=conditioning).eval()
     event.encoder.load_state_dict(rgb.encoder.state_dict())
     original_event_weights = deepcopy(event.event_encoder.state_dict())
     load_rgb_initializer(event, path)
@@ -246,9 +248,10 @@ def test_rgb_transfer_rejects_incompatible_shared_contract_before_loading(tmp_pa
         torch.testing.assert_close(value, before[name], rtol=0, atol=0)
 
 
-def test_event_checkpoint_restores_predictor_and_event_encoder_together(tmp_path):
-    source = TinyEventForecaster()
-    restored = TinyEventForecaster()
+@pytest.mark.parametrize("conditioning", ["none", "rgb_gate"])
+def test_event_checkpoint_restores_predictor_and_event_encoder_together(tmp_path, conditioning):
+    source = TinyEventForecaster(event_conditioning=conditioning)
+    restored = TinyEventForecaster(event_conditioning=conditioning)
     restored.encoder.load_state_dict(source.encoder.state_dict())
     payload = dict(foresight_format=TRAINING_FORMAT, stage='predictor',
                    forecaster_architecture=deepcopy(source.architecture),
@@ -260,9 +263,10 @@ def test_event_checkpoint_restores_predictor_and_event_encoder_together(tmp_path
         torch.testing.assert_close(restored.state_dict()[name], value, rtol=0, atol=0)
 
 
-def test_rgb_finetune_optimizer_separates_backbone_fusion_and_rvt(tmp_path):
+@pytest.mark.parametrize("conditioning", ["none", "rgb_gate"])
+def test_rgb_finetune_optimizer_separates_backbone_fusion_and_rvt(tmp_path, conditioning):
     rgb, path, _ = rgb_checkpoint(tmp_path)
-    forecaster = TinyEventForecaster()
+    forecaster = TinyEventForecaster(event_conditioning=conditioning)
     forecaster.encoder.load_state_dict(rgb.encoder.state_dict())
     cfg = recipe(tmp_path)
     cfg['model']['rgb_checkpoint'] = str(path)
@@ -276,3 +280,45 @@ def test_rgb_finetune_optimizer_separates_backbone_fusion_and_rvt(tmp_path):
                        if 'event_' in name or 'gamma' in name}
     assert fusion == expected_fusion
     assert event == {id(p) for p in forecaster.event_encoder.parameters()}
+
+
+def test_rgb_gate_trains_with_future_loss_and_joins_predictor_optimizer(tmp_path):
+    torch.manual_seed(251)
+    config = recipe(tmp_path, align_weight=0)
+    config['optimization']['smooth_l1_beta'] = 0.1
+    config['optimization']['activation_checkpointing'] = True
+    task = PredictorTask(config, forecaster=TinyEventForecaster(event_conditioning='rgb_gate'))
+    inputs = batch()
+    optimizer = task.configure_optimizers()
+    gate = task.forecaster.predictor.event_conditioner
+    gate_ids = {id(p) for p in gate.parameters()}
+    main_ids = {id(p) for p in optimizer.param_groups[0]['params']}
+    assert gate_ids <= main_ids
+    assert all(p.requires_grad for p in gate.parameters())
+    before = {name: p.detach().clone() for name, p in gate.named_parameters()}
+    losses, prediction, target = task.feature_outputs(inputs)
+    torch.testing.assert_close(losses['total'], F.smooth_l1_loss(prediction, target, beta=0.1))
+    losses['total'].backward()
+    assert parameter_gradient_norm(gate) > 0
+    assert parameter_gradient_norm(task.forecaster.event_encoder) > 0
+    assert inputs['history_rgb'].grad is None and inputs['future_rgb_target'].grad is None
+    assert all(not p.requires_grad and p.grad is None for p in task.forecaster.encoder.parameters())
+    optimizer.step()
+    assert any(not torch.equal(before[name], p) for name, p in gate.named_parameters())
+
+
+@pytest.mark.parametrize('source_mode,target_mode', [('none', 'rgb_gate'), ('rgb_gate', 'none')])
+def test_checkpoint_rejects_changed_event_conditioning_before_loading(tmp_path, source_mode, target_mode):
+    source = TinyEventForecaster(event_conditioning=source_mode)
+    target = TinyEventForecaster(event_conditioning=target_mode)
+    target.encoder.load_state_dict(source.encoder.state_dict())
+    payload = dict(foresight_format=TRAINING_FORMAT, stage='predictor',
+                   forecaster_architecture=deepcopy(source.architecture),
+                   state_dict={f'forecaster.{name}': value.clone() for name, value in source.state_dict().items()})
+    path = tmp_path / 'wrong-mode.ckpt'
+    torch.save(payload, path)
+    before = deepcopy(target.state_dict())
+    with pytest.raises(ValueError, match='architecture differs'):
+        load_predictor(target.predictor, path, forecaster=target)
+    for name, value in target.state_dict().items():
+        torch.testing.assert_close(value, before[name], rtol=0, atol=0)
