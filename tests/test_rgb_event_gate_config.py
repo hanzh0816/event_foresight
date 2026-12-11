@@ -1,4 +1,4 @@
-"""Keep RGB-gating ablations matched to M1 and separate evaluation outputs."""
+"""Keep RGB-gating training matched to M1 and standard val/test evaluation."""
 
 from copy import deepcopy
 from pathlib import Path
@@ -29,19 +29,17 @@ def test_gate_evaluations_share_checkpoint_and_sample_protocol(tmp_path, monkeyp
     outputs = set()
     train = load_config('configs/event_no_align_rgb_gate.yaml')
     for suffix, split in (('', 'val'), ('_test', 'test')):
-        for mode in ('correct', 'mismatched', 'zero', 'off'):
-            intervention = '' if mode == 'correct' else f'_{mode}'
-            cfg = load_config(f'configs/evaluate_m1_rgb_gate{suffix}{intervention}.yaml')
-            assert cfg['model']['predictor_checkpoint'] == str(
-                Path(train['output_dir']) / 'checkpoints/best.ckpt')
-            assert cfg['model']['predictor'] == train['model']['predictor']
-            assert cfg['model']['detector_checkpoint'] == str(
-                tmp_path / 'outputs/v31_detector/checkpoints/best.ckpt')
-            evaluation = cfg['evaluation']
-            assert evaluation['split'] == split
-            assert evaluation['event_mode'] == mode
-            assert evaluation['horizon_steps'] == 1
-            assert evaluation['manifest'] is None and evaluation['max_samples'] is None
-            assert evaluation['subset'] == 'all' and not evaluation['persistence']
-            assert evaluation['output'] not in outputs
-            outputs.add(evaluation['output'])
+        cfg = load_config(f'configs/evaluate_m1_rgb_gate{suffix}.yaml')
+        assert cfg['model']['predictor_checkpoint'] == str(
+            Path(train['output_dir']) / 'checkpoints/best.ckpt')
+        assert cfg['model']['predictor'] == train['model']['predictor']
+        assert cfg['model']['detector_checkpoint'] == str(
+            tmp_path / 'outputs/v31_detector/checkpoints/best.ckpt')
+        evaluation = cfg['evaluation']
+        assert evaluation['split'] == split
+        assert evaluation['event_mode'] == 'correct'
+        assert evaluation['horizon_steps'] == 1
+        assert evaluation['manifest'] is None and evaluation['max_samples'] is None
+        assert evaluation['subset'] == 'all' and not evaluation['persistence']
+        assert evaluation['output'] not in outputs
+        outputs.add(evaluation['output'])

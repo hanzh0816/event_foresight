@@ -1,4 +1,0 @@
-extends: evaluate_m1_rgb_gate_mismatched.yaml
-evaluation:
-  split: test
-  output: $Work/outputs/v31_m1_rgb_event_gate_test_mismatched.json

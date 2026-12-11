@@ -17,7 +17,7 @@ event_context = e * (1 + g)
 
 多步 rollout 在循环开始前，使用原始观测 RGB 对 Event context 调制一次，后续固定复用；生成的 RGB latent 不参与重新调制。底层的 anchor 选择支持不同输入时间，但本配置仍是现有 20 Hz DSEC 协议，尚未实现 5 Hz RGB 数据采样或旧 anchor 的空间运动补偿。
 
-Event cross-attention 在投影 K/V 前仍执行 LayerNorm，所以这里主要改变 Event 的通道组成，不能仅凭门控幅度认定整块背景事件已被抑制。纯乘法保证零特征仍为零；零事件输入经过带偏置和状态的 RVT 后未必产生零特征，是否仍依赖正确 Event 需要干预评测。
+Event cross-attention 在投影 K/V 前仍执行 LayerNorm，所以这里主要改变 Event 的通道组成，不能仅凭门控幅度认定整块背景事件已被抑制。
 
 ## 配置
 
@@ -95,11 +95,11 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python3 -m foresight.train \
 
 `best.ckpt` 沿用基线规则，按完整 validation 上四个 next-step 的平均预测损失选择；`last.ckpt` 用于恢复。独立 AP 评测统一使用 `best.ckpt`，不切换到 `best_foreground.ckpt`。给旧 M1 checkpoint 加上新 YAML 再执行 `--resume` 会恢复旧配方，不能作为本门控实验的初始化。
 
-## val/test 与 Event 干预评测
+## val/test 评测
 
 所有评测配置使用门控实验的 `best.ckpt` 和同一个已有 v3.1 共享检测头。基础配置已写入 predictor 路径；实际检测头位置不同，只需修改 `configs/evaluate_m1_rgb_gate.yaml`，其余评测配置继承这一设置。评测保持完整 split、`manifest=null`、`max_samples=null`、`subset=all`、单步 50 ms 预测；默认评测 batch 1、4 workers，与训练的 8 GPU 数据加载配方独立。
 
-先运行正确 Event 的完整 val/test：
+使用样本原始 RGB 与 Event，运行完整 val/test：
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 python3 -m foresight.evaluate \
@@ -108,34 +108,13 @@ CUDA_VISIBLE_DEVICES=0 python3 -m foresight.evaluate \
   --config configs/evaluate_m1_rgb_gate_test.yaml
 ```
 
-干预仅改变送入同一 checkpoint 的 Event 输入，保持接收样本自身 RGB 和样本集合。val/test 各有三个独立配置：
+结果分别保存为 `$Work/outputs/v31_m1_rgb_event_gate_val.json` 和 `$Work/outputs/v31_m1_rgb_event_gate_test.json`，每份同时生成对应 `_predictions.json`。CLI 只接受 `--config`、`--output`；可用 `--output` 改变单次结果位置。
 
-```bash
-for mode in mismatched zero off; do
-  CUDA_VISIBLE_DEVICES=0 python3 -m foresight.evaluate \
-    --config "configs/evaluate_m1_rgb_gate_${mode}.yaml"
-done
-
-for mode in mismatched zero off; do
-  CUDA_VISIBLE_DEVICES=0 python3 -m foresight.evaluate \
-    --config "configs/evaluate_m1_rgb_gate_test_${mode}.yaml"
-done
-```
-
-| `event_mode` | 干预 | 主要比较 |
-|---|---|---|
-| `correct` | 本样本原始历史事件 | 门控实验与匹配配方的 M1 beta=0.1 基线 |
-| `mismatched` | 换为其他序列的历史事件，RGB 保持不变 | 是否使用与当前场景对应的 Event |
-| `zero` | 输入全零 Event voxel，仍运行 RVT、门控与融合 | 零输入下的网络响应 |
-| `"off"` | 跳过 Event 编码、门控和 Event attention | 同一已训练模型移除 Event 分支后的变化 |
-
-输出分别命名为 `$Work/outputs/v31_m1_rgb_event_gate_{val,test}.json` 与带 `_mismatched`、`_zero`、`_off` 后缀的文件，每份同时生成对应 `_predictions.json`。CLI 只接受 `--config`、`--output`，split 和 event mode 从 YAML 读取；可用 `--output` 改变单次结果位置。
-
-报告 AP/AP75、前景与全图 latent L1/cosine、样本数和 sample IDs。AP 使用 0–1 刻度。先在 validation 上比较同配方基线与门控的 `correct` 结果，再结合干预判断增益是否依赖正确 Event；`off` 是同一训练模型的消融，不等同于独立训练的 B1。门控是否改善预测与检测，以正式匹配预算训练及完整评测结果为准。
+报告 AP/AP75、前景与全图 latent L1/cosine、样本数和 sample IDs。AP 使用 0–1 刻度。按相同训练预算与评测协议比较门控模型和 M1 beta=0.1 基线的结果。
 
 ## 验证记录
 
-2026-12-11 在 Delta 的独立源码目录 `/home/hzh/code/event/m1-rgb-event-gate-20261211-UlQ3jE` 完成验证。本机只编辑、阅读和执行 Git 操作，没有运行项目代码或测试。
+2026-12-11 对实现版本 `a0bcc18`（评测配置精简前）在 Delta 的独立源码目录 `/home/hzh/code/event/m1-rgb-event-gate-20261211-UlQ3jE` 完成验证。本机只编辑、阅读和执行 Git 操作，没有运行项目代码或测试。
 
 - 全部测试 **245 passed**，包括恒等初始化、非零门控下各 next-step 的因果截止、两步梯度传播、异步 anchor、无 anchor 恒等、rollout memory 固定、Event-off、优化器分组、严格 checkpoint 加载及训练/评测配置对照。
 - 使用 `vjepa2-312` 环境，PyTorch `2.14.1+cu130`、Lightning `2.6.6`；GPU 1/5（RTX 4090），双卡 DDP、BF16、每卡 batch 1、每卡 2 workers。真实 DSEC 训练 3 个 optimizer steps，每卡验证 2 batches，保存 checkpoint 后恢复到第 4 步并再次验证。
