@@ -58,6 +58,8 @@ DINO-world predictor 与 768 维检测头均需后续训练生成 checkpoint。�
 
 ## 后续训练入口
 
+`foresight.train` 默认在输出目录的 `swanlog/` 记录 SwanLab 本地曲线，同时保留原始 CSV 指标。无需公网或登录。启动看板、离线安装和跨实验对比见 [SwanLab 使用说明](docs/swanlab.md)。
+
 以下是准备好的运行命令；本次代码变更没有启动 DSEC 训练，也没有下载权重。先设置 YAML 的 `data.root` 和 `model.encoder_checkpoint`。正式训练要求 CUDA。
 
 第一阶段训练 predictor：
