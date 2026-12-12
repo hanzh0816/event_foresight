@@ -1,13 +1,10 @@
-"""TensorBoard presentation and complete validation history."""
+"""SwanLab metric names and complete validation history."""
 
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
-
-from lightning.pytorch.loggers import TensorBoardLogger
-from lightning.pytorch.utilities.rank_zero import rank_zero_only
 
 
 def log_training_losses(task, metrics, *, batch_size, progress_metric=None):
@@ -24,7 +21,7 @@ def log_training_losses(task, metrics, *, batch_size, progress_metric=None):
                  sync_dist=True, batch_size=batch_size)
 
 
-def tensorboard_tag(name):
+def swanlab_tag(name):
     """Group presentation tags without changing Lightning/CSV metric names."""
     core = {
         "val_feature_loss": "monitor/val/prediction_loss",
@@ -65,43 +62,6 @@ def tensorboard_tag(name):
             return f"details/latent/{region[1]}/{region[2]}"
         return f"details/loss/val/{metric}"
     return f"details/other/{name}"
-
-
-def overview_layout(stage):
-    """Reuse scalar tags in a small Custom Scalars dashboard."""
-    charts = {
-        "Training total loss (rank 0 microbatch)": ["Multiline", ["^monitor/train/total_loss_step$"]],
-        "Total objective (epoch)": ["Multiline", ["^monitor/train/total_loss_epoch$"]],
-        "Learning rates": ["Multiline", ["^monitor/lr/.*$"]],
-        "Validation AP": ["Multiline", ["^monitor/val/AP$"]],
-    }
-    if stage == "predictor":
-        charts["Total objective (epoch)"][1].append("^monitor/val/total_loss$")
-        charts["Prediction loss (epoch)"] = ["Multiline", [
-            "^monitor/train/prediction_loss_epoch$", "^monitor/val/prediction_loss$"]]
-        charts["Validation foreground L1"] = ["Multiline", ["^monitor/val/foreground_l1$"]]
-    if stage == "teacher":
-        charts["Teacher alignment objective"] = ["Multiline", [
-            "^monitor/train/total_loss_epoch$", "^monitor/val/prediction_loss$"]]
-        charts["Teacher feature L1"] = ["Multiline", [
-            "^details/latent/all/l1$", "^details/loss/val/active_l1$"]]
-    return {"Training overview": charts}
-
-
-class TrainingTensorBoardLogger(TensorBoardLogger):
-    """Keep detailed scalars, with a focused view for following training."""
-
-    def __init__(self, *args, stage, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.stage = stage
-        self._overview_written = False
-
-    @rank_zero_only
-    def log_metrics(self, metrics, step=None):
-        if not self._overview_written:
-            self.experiment.add_custom_scalars(overview_layout(self.stage))
-            self._overview_written = True
-        super().log_metrics({tensorboard_tag(name): value for name, value in metrics.items()}, step=step)
 
 
 def validation_scalars(report):

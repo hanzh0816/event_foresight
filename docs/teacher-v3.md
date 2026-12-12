@@ -75,7 +75,7 @@ v3_teacher_20hz/
   metrics_test.json
 ```
 
-每个训练子目录还包含 CSV 与 TensorBoard 日志。Teacher 的 `best.ckpt` 选择四个 phase 汇总的 validation 总对齐损失最低的状态，detector 的 `best.ckpt` 选择四个 phase 汇总的 validation AP 最高的状态。`last.ckpt` 保存完整模型、optimizer、scheduler 和训练进度，用于恢复。
+每个训练子目录默认包含 CSV 与 [SwanLab 本地日志](swanlab.md)。Teacher 的 `best.ckpt` 选择四个 phase 汇总的 validation 总对齐损失最低的状态，detector 的 `best.ckpt` 选择四个 phase 汇总的 validation AP 最高的状态。`last.ckpt` 保存完整模型、optimizer、scheduler 和训练进度，用于恢复。
 
 默认拒绝重用已有实验目录。恢复已停止且有 `last.ckpt` 的实验：
 
