@@ -45,10 +45,10 @@ Detector 使用同一冻结 DINO encoder，独立优化 Deformable DETR 的分�
 
 配置入口为 `configs/teacher.yaml`、`configs/teacher_detector.yaml`。路径沿用 `$Work`：DSEC 为 `$Work/DSEC`，DINO 权重为 `$Work/models/dino_world/dinov2_vitb14_reg4_pretrain.pth`。按实际位置修改配置即可。
 
-在 Delta 检查空闲设备与一次真实输入的显存峰值后启动。两个任务可以分配到不同空卡；仅在已确认总显存足够时把二者放到同一卡。脚本没有自动选卡或抢占其他任务的行为。
+在训练服务器上检查空闲设备与一次真实输入的显存峰值后启动。两个任务可以分配到不同空卡；仅在已确认总显存足够时把二者放到同一卡。脚本没有自动选卡或抢占其他任务的行为。
 
 ```bash
-export Work=/data3/hzh
+export Work=/absolute/path/to/work
 python scripts/run_teacher_experiment.py \
   --output-dir "$Work/outputs/v3_teacher_20hz" \
   --teacher-gpu 3 --detector-gpu 3
@@ -116,7 +116,7 @@ CUDA_VISIBLE_DEVICES=3 python -m foresight.evaluate_teacher \
 
 ## DINOv2 Event teacher 对照实验
 
-`codex/event-teacher-dinov2` 从 RVT 实验提交 `ab0a79f` 开始，使用 `configs/teacher_dinov2.yaml` 检验预训练视觉骨干能否改善 Event 特征的检测保真度。历史 5 Hz RVT teacher 的 test AP 为 3.52，同一冻结检测头在真实当前 RGB 上为 27.08，persistence 为 14.90；原始报告位于 Delta 的 `/data3/hzh/outputs/v3_teacher_20261130`。
+`codex/event-teacher-dinov2` 从 RVT 实验提交 `ab0a79f` 开始，使用 `configs/teacher_dinov2.yaml` 检验预训练视觉骨干能否改善 Event 特征的检测保真度。历史 5 Hz RVT teacher 的 test AP 为 3.52，同一冻结检测头在真实当前 RGB 上为 27.08，persistence 为 14.90；原始报告位于 `$Work/outputs/v3_teacher_20261130`。
 
 ```mermaid
 flowchart LR
@@ -137,7 +137,7 @@ Adapter 直接输出 patch tokens，所有 20 个极性/时间通道参与卷积
 复用原 detector 的运行方式：
 
 ```bash
-export Work=/data3/hzh
+export Work=/absolute/path/to/work
 python scripts/run_teacher_experiment.py \
   --teacher-config configs/teacher_dinov2.yaml \
   --detector-checkpoint "$Work/outputs/v3_teacher_20261130/detector/checkpoints/best.ckpt" \
@@ -149,7 +149,7 @@ python scripts/run_teacher_experiment.py \
 
 主要比较新旧 `teacher_raw`、`teacher_active_anchor` 的 AP 和各 phase 的 AP；同时核对样本 digest、GT 数、DINO 参照与 persistence。该模型同时引入预训练 Transformer 和更大的编码器，结果用于判断这一组合是否有效，单轮结果不单独分离参数量与预训练的贡献。新旧实验若使用不同监督频率和训练步数，需要在比较时一并注明。
 
-2026-12-01 历史 5 Hz 配方验证：CPU 全套测试 400 项通过，排除既有的 HDF5 spawn 测试；随后新增的隔离 CLI 回归通过。Delta 使用真实 DSEC、官方预训练权重完成 batch 8 的 BF16 前向/反向，确认全部可训练参数获得有限梯度且 RGB 监督权重不变；可训练参数为 87,065,984，三步探针最大 allocated 显存约 3.29 GiB。实际 Lightning 以四个数据 worker 完成三步训练、验证和 best/last 保存，再与旧 detector 完成 16 样本、四个相位、四个变体的评测接口检查。这些短运行不构成 AP 实验结果。当时正式 recipe 为单卡 batch 8、20 epochs、phase-zero train/val；GPU 0 的输出位于 `/data3/hzh/outputs/v3_teacher_dinov2_20261201`，完成状态以该目录的 `status.json` 为准。
+2026-12-01 历史 5 Hz 配方验证：CPU 全套测试 400 项通过，排除既有的 HDF5 spawn 测试；随后新增的隔离 CLI 回归通过。使用真实 DSEC、官方预训练权重完成 batch 8 的 BF16 前向/反向，确认全部可训练参数获得有限梯度且 RGB 监督权重不变；可训练参数为 87,065,984，三步探针最大 allocated 显存约 3.29 GiB。实际 Lightning 以四个数据 worker 完成三步训练、验证和 best/last 保存，再与旧 detector 完成 16 样本、四个相位、四个变体的评测接口检查。这些短运行不构成 AP 实验结果。当时正式 recipe 为单卡 batch 8、20 epochs、phase-zero train/val；当时的输出位于 `$Work/outputs/v3_teacher_dinov2_20261201`，完成状态以该目录的 `status.json` 为准。
 
 ## 固定双窗口时序教师
 
@@ -176,12 +176,12 @@ python scripts/run_teacher_experiment.py \
 单独启动教师训练：
 
 ```bash
-export Work=/data3/hzh
+export Work=/absolute/path/to/work
 CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
   --config configs/teacher_temporal.yaml \
   --output-dir "$Work/outputs/v3_teacher_temporal_20hz/teacher"
 ```
 
-`best.ckpt` 按全部四相位的 validation 对齐损失选择，`last.ckpt` 用于恢复。训练完成后的检测体检可用原 `foresight.evaluate_teacher` 命令，改用本配置与新 teacher checkpoint，沿用 `/data3/hzh/outputs/v3_teacher_20261130/detector/checkpoints/best.ckpt`。该冻结检测头保留其历史 5 Hz 训练来源。20 Hz 配方的 AP 收益尚未评测。
+`best.ckpt` 按全部四相位的 validation 对齐损失选择，`last.ckpt` 用于恢复。训练完成后的检测体检可用原 `foresight.evaluate_teacher` 命令，改用本配置与新 teacher checkpoint，沿用 `$Work/outputs/v3_teacher_20261130/detector/checkpoints/best.ckpt`。该冻结检测头保留其历史 5 Hz 训练来源。20 Hz 配方的 AP 收益尚未评测。
 
-2026-12-01 历史 5 Hz 配方启动前验证：Delta 完整测试集 **475 passed**。真实 DSEC batch 8 的三步 BF16 前反向验证了所有可训练参数都有非零有限梯度，冻结 RGB 编码器逐参数保持不变；可训练参数 **88,229,344**，峰值 allocated 显存 **8.78 GiB**。实际 Lightning 使用四个 worker 完成三步训练、两批验证和 best/last 保存，随后将保存的 teacher 重载并接入原检测头，完成八样本、四相位、四变体的接口检查。短运行不用于判断最终 AP。当时任务输出位于 `/data3/hzh/outputs/v3_teacher_temporal_20261201`，仅训练教师并保留原检测头；其训练数据和 checkpoint 选择均使用 phase zero。
+2026-12-01 历史 5 Hz 配方启动前验证：完整测试集 **475 passed**。真实 DSEC batch 8 的三步 BF16 前反向验证了所有可训练参数都有非零有限梯度，冻结 RGB 编码器逐参数保持不变；可训练参数 **88,229,344**，峰值 allocated 显存 **8.78 GiB**。实际 Lightning 使用四个 worker 完成三步训练、两批验证和 best/last 保存，随后将保存的 teacher 重载并接入原检测头，完成八样本、四相位、四变体的接口检查。短运行不用于判断最终 AP。当时任务输出位于 `$Work/outputs/v3_teacher_temporal_20261201`，仅训练教师并保留原检测头；其训练数据和 checkpoint 选择均使用 phase zero。
