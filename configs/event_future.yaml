@@ -1,6 +1,6 @@
 # Frozen-Predictor future supervision of E2; 300-step matched pilot.
 data:
-  root: /data3/hzh/DSEC
+  root: $Work/DSEC
   manifest: configs/event_samples.json
   image_size:
   - 448

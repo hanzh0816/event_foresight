@@ -10,7 +10,7 @@ data:
   - 896
   manifest: configs/event_samples.json
   num_workers: 4
-  root: /data3/hzh/DSEC
+  root: $Work/DSEC
   sample_history_frames: 40
   tolerance_us: 1000
   event_bin_widths_us:

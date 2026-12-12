@@ -1,6 +1,6 @@
 # E2: full Event Encoder alignment; official RGB Predictor and Detector stay fixed.
 data:
-  root: /data3/hzh/DSEC
+  root: $Work/DSEC
   manifest: configs/event_samples.json
   image_size: [448, 896]
   sample_history_frames: 40
