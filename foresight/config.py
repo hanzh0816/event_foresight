@@ -15,7 +15,7 @@ def work_root():
     """Read the case-sensitive runtime root without an implicit machine default."""
     value = os.environ.get("Work")
     if value is None or not value.strip():
-        raise ValueError("Set Work to an absolute runtime root, for example: export Work=/data3/hzh")
+        raise ValueError("Set Work to the absolute path of your runtime root")
     path = Path(value).expanduser()
     if not path.is_absolute() or _ENV_VAR.search(str(path)):
         raise ValueError("Work must be an absolute path with no unexpanded environment variables")

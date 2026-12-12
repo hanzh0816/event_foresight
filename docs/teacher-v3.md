@@ -40,10 +40,10 @@ Detector 使用同一冻结 DINO encoder，独立优化 Deformable DETR 的分�
 
 配置入口为 `configs/teacher.yaml`、`configs/teacher_detector.yaml`。路径沿用 `$Work`：DSEC 为 `$Work/DSEC`，DINO 权重为 `$Work/models/dino_world/dinov2_vitb14_reg4_pretrain.pth`。按实际位置修改配置即可。
 
-在 Delta 检查空闲设备与一次真实输入的显存峰值后启动。两个任务可以分配到不同空卡；仅在已确认总显存足够时把二者放到同一卡。脚本没有自动选卡或抢占其他任务的行为。
+在训练服务器上检查空闲设备与一次真实输入的显存峰值后启动。两个任务可以分配到不同空卡；仅在已确认总显存足够时把二者放到同一卡。脚本没有自动选卡或抢占其他任务的行为。
 
 ```bash
-export Work=/data3/hzh
+export Work=/absolute/path/to/work
 python scripts/run_teacher_experiment.py \
   --output-dir "$Work/outputs/v3_teacher_experiment" \
   --teacher-gpu 3 --detector-gpu 3

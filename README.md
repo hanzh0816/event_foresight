@@ -2,16 +2,16 @@
 
 用历史 RGB 与事件预测 DSEC 下一时刻的 DINOv2 特征，再用共享冻结检测头评测未来目标检测。默认间隔 50 ms，四帧历史；模型由冻结 DINOv2、RVT-S 和 8 层双路 Cross-Attention 预测器组成。B1/M1/M2 可以直接开始自监督训练，无需先训练或加载检测头。
 
-实现以项目 v3.1 设计为准。架构、监督、消融与验证记录见 [docs/v31.md](docs/v31.md)。2026-11-27 的实现已在 Delta 完成真实 DSEC 的 batch 1/3 BF16 前向、反向与因果性检查。2026-11-28 在 Delta 用合成特征对比完整 K/V＋mask 与可见 K/V 前缀，8 层 M2 predictor 的前向＋反向耗时下降约 58%–60%；不含 DINO、RVT 和数据读取。其他训练效率调整仅完成静态审查；未启动训练或评测 AP。
+实现以项目 v3.1 设计为准。架构、监督、消融与验证记录见 [docs/v31.md](docs/v31.md)。2026-11-27 的实现已完成真实 DSEC 的 batch 1/3 BF16 前向、反向与因果性检查。2026-11-28 用合成特征对比完整 K/V＋mask 与可见 K/V 前缀，8 层 M2 predictor 的前向＋反向耗时下降约 58%–60%；不含 DINO、RVT 和数据读取。其他训练效率调整仅完成静态审查；未启动训练或评测 AP。
 
 本实验分支增加 [v3 固定滑窗 Event-to-DINO teacher](docs/teacher-v3.md)：独立训练中心 50 ms 事件教师和当前帧 DINO 检测头，随后用同一冻结检测头评测教师特征。
 
 ## 安装、权重与数据
 
-在每台训练服务器设置 `Work`，指向存放数据、权重和训练产物的根目录。变量名区分大小写；以下示例沿用 Delta 的数据盘位置：
+在每台训练服务器设置 `Work`，指向存放数据、权重和训练产物的根目录。变量名区分大小写。请将示例中的 `/absolute/path/to/work` 换成实际的绝对路径。
 
 ```bash
-export Work=/data3/hzh
+export Work=/absolute/path/to/work
 python -m pip install -e '.[event,test]'
 mkdir -p "$Work/models/dino_world"
 curl -fL --retry 3 -C - \
