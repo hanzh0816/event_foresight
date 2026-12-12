@@ -131,7 +131,7 @@ Event-only 预训练：L = L_event
 
 时间戳相邻间隔偏离 50 ms 超过 1 ms 的片段被视为断点。联合训练所需的未来 Event 超出录制范围会报错，不会通过删除样本改变对照；预训练在建立自身清单时过滤覆盖不足片段。覆盖完整但事件数为零的窗口是有效样本。
 
-TensorBoard 的 `monitor/` 保留 RGB prediction、total 和新增 Event future loss；Event activity、正负 focal、正负预测分数、precision、recall、IoU 放在 `details/event/`。step 曲线记录主 GPU 的本地值，epoch 统计汇总所有 GPU。完整 CSV 和 `validation_history.jsonl` 保留这些指标。Event 指标按样本与时间平均，阈值为 0.5，未定义的 `0/0` 比率记为 0；balanced focal 下的 sigmoid 分数不作为校准概率。
+[SwanLab 本地看板](swanlab.md)的 `monitor/` 保留 RGB prediction、total 和新增 Event future loss；Event activity、正负 focal、正负预测分数、precision、recall、IoU 放在 `details/event/`。step 曲线记录主 GPU 的本地值，epoch 统计汇总所有 GPU。完整 CSV 和 `validation_history.jsonl` 保留这些指标。Event 指标按样本与时间平均，阈值为 0.5，未定义的 `0/0` 比率记为 0；balanced focal 下的 sigmoid 分数不作为校准概率。
 
 预训练按 `val_event_future_loss` 保存 `best.ckpt`。联合训练仍按 `val_feature_loss` 保存 `best.ckpt`、按 `val_foreground_l1` 保存 `best_foreground.ckpt`；若显式配置共享检测头，沿用原 AP 选点规则。`last.ckpt` 每个 epoch 独立更新。
 
@@ -164,7 +164,7 @@ TensorBoard 的 `monitor/` 保留 RGB prediction、total 和新增 Event future 
 | Event-only 两卡 DDP | 从完整 train 清单采样，完成 2 steps 和验证，每卡 4 workers |
 | SSL 初始化联合微调，两卡 DDP | 从完整 train 清单采样，完成 2 steps 和验证，每卡 4 workers |
 
-单卡训练使用 `thun_00_a`，验证使用 `zurich_city_16_a`；每个短 epoch 训练 2 batches、验证 1 batch。两卡验证共计 4 个样本。所有应训练参数都有有限梯度，各优化器参数组均发生权重更新；DINO 参数冻结且无梯度。恢复后的 optimizer step 从 4 延续到 6。已核对 best/last checkpoint、optimizer 状态、验证记录，以及 TensorBoard 的 `monitor/` 和 `details/event/` 分类；汇总见调试目录的 `artifact_report.json`。
+单卡训练使用 `thun_00_a`，验证使用 `zurich_city_16_a`；每个短 epoch 训练 2 batches、验证 1 batch。两卡验证共计 4 个样本。所有应训练参数都有有限梯度，各优化器参数组均发生权重更新；DINO 参数冻结且无梯度。恢复后的 optimizer step 从 4 延续到 6。已核对 best/last checkpoint、optimizer 状态、验证记录，以及当时日志中的 `monitor/` 和 `details/event/` 分类；汇总见调试目录的 `artifact_report.json`。
 
 完整数据清单检查得到：联合训练 train/val 为 46,719 / 7,806，样本 ID 与当前 M1 完全一致，未来 Event 覆盖检查通过；独立 SSL 为 52,517 / 10,437。这里的完整检查指清单构造和覆盖校验，短程训练只读取其中少量 batch。
 

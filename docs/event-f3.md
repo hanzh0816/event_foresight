@@ -80,7 +80,7 @@ CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
   --resume "$Work/outputs/v31_event_f3/checkpoints/last.ckpt"
 ```
 
-`best.ckpt` 按 `val_feature_loss` 选择，`best_foreground.ckpt` 按 `val_foreground_l1` 选择；`last.ckpt` 每轮独立更新。TensorBoard 继续使用 `monitor/` 查看训练曲线，完整指标保存在 `details/`、CSV 和逐轮验证记录中。
+`best.ckpt` 按 `val_feature_loss` 选择，`best_foreground.ckpt` 按 `val_foreground_l1` 选择；`last.ckpt` 每轮独立更新。[SwanLab 本地看板](swanlab.md)使用 `monitor/` 查看训练曲线，完整指标保存在 `details/`、CSV 和逐轮验证记录中。
 
 评测使用现有共享冻结检测头：
 
