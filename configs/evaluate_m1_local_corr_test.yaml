@@ -1,0 +1,4 @@
+extends: evaluate_m1_local_corr.yaml
+evaluation:
+  split: test
+  output: $Work/outputs/v31_m1_local_corr_test.json

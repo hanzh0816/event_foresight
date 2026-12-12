@@ -57,6 +57,27 @@ def test_config_source_is_project_relative_and_assets_use_work(tmp_path, monkeyp
     assert config["runtime"]["encoder_chunk_size"] == 1
 
 
+def test_m1_local_correspondence_recipes_match_beta01(runtime_root):
+    baseline = load_config("configs/event_no_align_beta01.yaml")
+    train = load_config("configs/event_no_align_local_corr.yaml")
+    outputs = runtime_root / "outputs"
+    assert train["output_dir"] == str(outputs / "v31_m1_local_corr") != baseline["output_dir"]
+    expected = deepcopy(baseline)
+    expected["output_dir"] = train["output_dir"]
+    expected["optimization"].update(correspondence_weight=0.01, correspondence_temperature=0.1)
+    assert train == expected
+    expected["data"].update(batch_size=8, num_workers=16)
+    assert load_config("configs/event_no_align_local_corr_8gpu.yaml") == expected
+
+    for split, suffix in [("val", ""), ("test", "_test")]:
+        evaluation = load_config(f"configs/evaluate_m1_local_corr{suffix}.yaml")
+        reference = load_config(f"configs/evaluate_m1_beta01{suffix}.yaml")
+        assert evaluation["model"]["predictor_checkpoint"] == str(outputs / "v31_m1_local_corr/checkpoints/best.ckpt")
+        assert evaluation["model"]["detector_checkpoint"] == reference["model"]["detector_checkpoint"]
+        output = str(outputs / f"v31_m1_local_corr_{split}.json")
+        assert evaluation["evaluation"] == dict(reference["evaluation"], output=output)
+
+
 @pytest.mark.parametrize("key", ["dinof_checkpoint", "unknown_option"])
 def test_config_rejects_unsupported_model_options(tmp_path, key):
     config = {"model": {"encoder_checkpoint": "unused.pth", key: None}}

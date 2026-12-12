@@ -1,0 +1,6 @@
+# M1 beta=0.1, with a training-only KL over each frame's valid 3x3 RGB neighbors.
+extends: event_no_align_beta01.yaml
+output_dir: $Work/outputs/v31_m1_local_corr
+optimization:
+  correspondence_weight: 0.01
+  correspondence_temperature: 0.1

@@ -1,0 +1,5 @@
+# 8 GPUs x 8 examples x 1 accumulation step = 64 examples per update.
+extends: event_no_align_local_corr.yaml
+data:
+  batch_size: 8
+  num_workers: 16

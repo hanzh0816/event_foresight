@@ -1,0 +1,7 @@
+extends: event_no_align_local_corr.yaml
+model:
+  predictor_checkpoint: $Work/outputs/v31_m1_local_corr/checkpoints/best.ckpt
+  detector_checkpoint: $Work/outputs/v31_detector/checkpoints/best.ckpt
+evaluation:
+  split: val
+  output: $Work/outputs/v31_m1_local_corr_val.json

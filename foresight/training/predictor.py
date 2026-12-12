@@ -1,4 +1,4 @@
-"""Predictor training with causal next-frame and event alignment supervision."""
+"""Causal next-frame training with optional correspondence and event alignment losses."""
 
 from copy import deepcopy
 import math
@@ -8,6 +8,7 @@ from torch import distributed as dist
 from torch.nn import functional as F
 
 from .base import _ForecastTask, _detection_report, _distributed
+from .losses import event_alignment_loss, local_correspondence_loss
 from .monitoring import log_training_losses
 from ..timing import ForecastTiming
 
@@ -46,6 +47,15 @@ class PredictorTask(_ForecastTask):
         self.align_cosine_weight = options.get("align_cosine_weight", 0.2)
         if any(not math.isfinite(x) or x < 0 for x in (self.align_weight, self.align_cosine_weight)):
             raise ValueError("Alignment weights must be finite and nonnegative")
+        self.correspondence_weight = options.get("correspondence_weight", 0.0)
+        self.correspondence_temperature = options.get("correspondence_temperature", 0.1)
+        if not math.isfinite(self.correspondence_weight) or self.correspondence_weight < 0:
+            raise ValueError("correspondence_weight must be finite and nonnegative")
+        if not math.isfinite(self.correspondence_temperature) or self.correspondence_temperature <= 0:
+            raise ValueError("correspondence_temperature must be finite and positive")
+        self.loss_names = ("prediction", "alignment", "total")
+        if self.correspondence_weight:
+            self.loss_names += ("correspondence",)
         self.train()
         self.validation_totals = None
 
@@ -93,7 +103,6 @@ class PredictorTask(_ForecastTask):
         return self._predict(self._encode_history(history_rgb), history_events)[0]
 
     def feature_outputs(self, batch):
-        from .losses import event_alignment_loss
         if "future_rgb_target" not in batch:
             raise ValueError("Predictor training requires a separate future_rgb_target")
         history = self._encode_history(batch["history_rgb"])
@@ -119,6 +128,11 @@ class PredictorTask(_ForecastTask):
             align = event_alignment_loss(aligned, history, batch["event_activity"],
                                          beta=self.smooth_l1_beta, cosine_weight=self.align_cosine_weight)
         losses = dict(prediction=pred_loss, alignment=align, total=pred_loss+self.align_weight*align)
+        if self.correspondence_weight:
+            losses["correspondence"] = local_correspondence_loss(
+                prediction, target, history, self.forecaster.grid_size,
+                temperature=self.correspondence_temperature)
+            losses["total"] = losses["total"] + self.correspondence_weight * losses["correspondence"]
         return losses, prediction, target
 
     def feature_loss(self, batch):
@@ -132,7 +146,7 @@ class PredictorTask(_ForecastTask):
         return self._training_loss(losses["total"], batch_size)
 
     def on_validation_epoch_start(self):
-        self.validation_totals = torch.zeros(4, device=self.device, dtype=torch.float64)
+        self.validation_totals = torch.zeros(len(self.loss_names) + 1, device=self.device, dtype=torch.float64)
         self.region_totals = torch.zeros(3, 3, device=self.device, dtype=torch.float64)
         self.validation_predictions = []
 
@@ -145,8 +159,8 @@ class PredictorTask(_ForecastTask):
         if not torch.isfinite(losses["total"]):
             raise FloatingPointError("Non-finite validation feature loss")
         batch_size = len(batch["history_rgb"])
-        self.validation_totals[:3] += torch.stack([losses[k].detach().double() for k in ("prediction", "alignment", "total")]) * batch_size
-        self.validation_totals[3] += batch_size
+        self.validation_totals[:-1] += torch.stack([losses[k].detach().double() for k in self.loss_names]) * batch_size
+        self.validation_totals[-1] += batch_size
         if "targets" in batch:
             totals = latent_region_totals(prediction[:,-1], target[:,-1], batch["targets"], self.forecaster.grid_size)
             self.region_totals += torch.stack(list(totals.values()))
@@ -160,11 +174,11 @@ class PredictorTask(_ForecastTask):
         if _distributed():
             dist.all_reduce(self.validation_totals)
             dist.all_reduce(self.region_totals)
-        count = self.validation_totals[3].item()
+        count = self.validation_totals[-1].item()
         if count <= 0:
             raise RuntimeError("No validation samples were evaluated")
-        values = self.validation_totals[:3].tolist()
-        metrics = {f"{key}_loss": value/count for key,value in zip(("prediction", "alignment", "total"),values)}
+        values = self.validation_totals[:-1].tolist()
+        metrics = {f"{key}_loss": value/count for key, value in zip(self.loss_names, values, strict=True)}
         for name, totals in zip(("all", "foreground", "background"), self.region_totals.tolist()):
             l1, cosine, patches = totals
             if patches:
@@ -173,6 +187,9 @@ class PredictorTask(_ForecastTask):
         self.last_report = {"metrics": metrics, "metadata": {"num_samples": int(count), "stage": self.stage,
             "supervision": "all_shifted_next_frames", "smooth_l1_beta": self.smooth_l1_beta,
             "align_weight": self.align_weight, "input_spec": self.input_spec}}
+        if self.correspondence_weight:
+            self.last_report["metadata"].update(correspondence_weight=self.correspondence_weight,
+                                                correspondence_temperature=self.correspondence_temperature)
         if self.detector is not None:
             detection = _detection_report(self, self.validation_predictions)
             self.last_report["metrics"].update(detection["metrics"])

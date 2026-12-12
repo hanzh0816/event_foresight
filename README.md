@@ -2,7 +2,7 @@
 
 用历史 RGB 与事件预测 DSEC 下一时刻的 DINOv2 特征，再用共享冻结检测头评测未来目标检测。默认间隔 50 ms，四帧历史；模型由冻结 DINOv2、RVT-S 和 8 层双路 Cross-Attention 预测器组成。B1/M1/M2 可以直接开始自监督训练，无需先训练或加载检测头。
 
-M1 的 `SmoothL1(beta=0.1)` 单变量实验见 [训练与验证说明](docs/m1-beta01.md)：新增独立训练配置与使用 `best.ckpt` 的 val/test 评测配置。
+本分支在 [M1 beta=0.1](docs/m1-beta01.md) 上加入[局部空间对应监督](docs/m1-local-correspondence.md)。训练配置为 `configs/event_no_align_local_corr_8gpu.yaml`（总 batch 64），只改变训练损失，沿用 M1 的推理和选模方式。
 
 实现以项目 v3.1 设计为准。架构、监督、消融与验证记录见 [docs/v31.md](docs/v31.md)。2026-11-27 的实现已完成真实 DSEC 的 batch 1/3 BF16 前向、反向与因果性检查。2026-11-28 用合成特征对比完整 K/V＋mask 与可见 K/V 前缀，8 层 M2 predictor 的前向＋反向耗时下降约 58%–60%；不含 DINO、RVT 和数据读取。其他训练效率调整仅完成静态审查；未启动训练或评测 AP。
 

@@ -13,7 +13,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from foresight.models.checkpoints import TRAINING_FORMAT, load_predictor, load_rgb_initializer
-from foresight.training.losses import event_alignment_loss
+from foresight.training.losses import event_alignment_loss, local_correspondence_loss
 from foresight.models.predictor import DINOWorldPredictor
 from foresight.training import PredictorTask
 from foresight.timing import ForecastTiming
@@ -95,6 +95,7 @@ def test_prediction_loss_alone_trains_event_encoder_through_nonzero_gates(tmp_pa
     inputs = batch()
     losses, prediction, target = task.feature_outputs(inputs)
     assert prediction.shape == target.shape == (2, 3, 2, 8)
+    assert "correspondence" not in losses
     torch.testing.assert_close(losses['prediction'], F.smooth_l1_loss(prediction, target, beta=1.0))
     torch.testing.assert_close(losses['total'], losses['prediction'])
     losses['total'].backward()
@@ -104,6 +105,58 @@ def test_prediction_loss_alone_trains_event_encoder_through_nonzero_gates(tmp_pa
     assert inputs['history_events'].grad.abs().sum() > 0
     assert inputs['history_rgb'].grad is None and inputs['future_rgb_target'].grad is None
     assert all(not p.requires_grad and p.grad is None for p in task.forecaster.encoder.parameters())
+
+
+def test_correspondence_uses_paired_history_and_trains_only_through_prediction(tmp_path):
+    torch.manual_seed(271)
+    config = recipe(tmp_path, align_weight=0)
+    config["optimization"].update(smooth_l1_beta=0.1, correspondence_weight=0.03, correspondence_temperature=0.2)
+    task = PredictorTask(config, forecaster=TinyEventForecaster())
+    inputs = batch()
+    del inputs["event_activity"]
+    losses, prediction, target = task.feature_outputs(inputs)
+    history = task._encode_history(inputs["history_rgb"])
+    torch.testing.assert_close(target[:, :-1], history[:, 1:])
+    expected = local_correspondence_loss(prediction, target, history, task.forecaster.grid_size, temperature=0.2)
+    torch.testing.assert_close(losses["correspondence"], expected)
+    rgb = F.smooth_l1_loss(prediction, target, beta=0.1)
+    torch.testing.assert_close(losses["total"], rgb + 0.03 * expected)
+    losses["correspondence"].backward()
+    assert parameter_gradient_norm(task.forecaster.predictor) > 0
+    assert parameter_gradient_norm(task.forecaster.event_encoder) > 0
+    assert inputs["history_rgb"].grad is None and inputs["future_rgb_target"].grad is None
+    assert all(p.grad is None for p in task.forecaster.encoder.parameters())
+
+
+@torch.no_grad()
+def test_correspondence_validation_averages_examples_and_keeps_rgb_monitor(tmp_path, monkeypatch):
+    config = recipe(tmp_path, align_weight=0)
+    config["optimization"]["correspondence_weight"] = 0.05
+    task = PredictorTask(config, forecaster=TinyEventForecaster()).eval()
+    logged = {}
+    monkeypatch.setattr(task, "log", lambda name, value, **kwargs: logged.update({name: value}))
+    task.on_validation_epoch_start()
+    inputs = batch()
+    one = {key: value[:1] for key, value in inputs.items()}
+    first = task.feature_outputs(inputs)[0]
+    second = task.feature_outputs(one)[0]
+    task.validation_step(inputs, 0)
+    task.validation_step(one, 1)
+    task.on_validation_epoch_end()
+    assert logged["val_samples"] == 3
+    for tag, name in [("feature", "prediction"), ("correspondence", "correspondence"), ("total", "total")]:
+        expected = (2 * first[name] + second[name]) / 3
+        assert logged[f"val_{tag}_loss"] == pytest.approx(expected.item())
+    assert task.last_report["metadata"]["correspondence_weight"] == 0.05
+
+
+@pytest.mark.parametrize("key,value", [("correspondence_weight", -1), ("correspondence_weight", float("nan")),
+                                       ("correspondence_temperature", 0), ("correspondence_temperature", float("inf"))])
+def test_invalid_correspondence_options(tmp_path, key, value):
+    config = recipe(tmp_path)
+    config["optimization"][key] = value
+    with pytest.raises(ValueError, match=key):
+        PredictorTask(config, forecaster=TinyEventForecaster())
 
 
 def test_alignment_provides_event_gradients_when_prediction_gate_starts_at_zero(tmp_path):
