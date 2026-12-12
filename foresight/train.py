@@ -9,12 +9,12 @@ from pathlib import Path
 
 from lightning.pytorch import Trainer, seed_everything
 from lightning.pytorch.callbacks import ModelCheckpoint
-from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger
 from lightning.pytorch.strategies import DDPStrategy
 import torch
 import yaml
 
 from .config import ROOT, load_config, resolve_path
+from .swanlab_logger import swanlab_session, training_loggers
 from .training import CHECKPOINT_FORMAT, DetectorTask, PredictorTask
 
 
@@ -52,8 +52,7 @@ def make_trainer(config, stage, *, limit_train_batches=1.0, limit_val_batches=1.
         accumulate_grad_batches=options.get("accumulation_steps", 1),
         gradient_clip_val=options.get("clip_grad", 1.0),
         default_root_dir=folder, callbacks=[checkpoint],
-        logger=[CSVLogger(folder, name="logs", version=None),
-                TensorBoardLogger(folder, name="tensorboard", version=None, default_hp_metric=False)],
+        logger=training_loggers(folder, stage),
         limit_train_batches=limit_train_batches, limit_val_batches=limit_val_batches,
         log_every_n_steps=runtime.get("log_every", 10), num_sanity_val_steps=0,
         use_distributed_sampler=False,
@@ -150,13 +149,12 @@ def run(config, *, stage="detector", resume=None, output_dir=None, max_steps=Non
                 "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES", "all"),
                 "checkpoint_format": CHECKPOINT_FORMAT,
             }, indent=2) + "\n")
-        trainer.fit(task, ckpt_path=resume)
-        # An explicit final save also covers a max_steps stop in mid-epoch.
-        trainer.save_checkpoint(folder / "checkpoints" / "last.ckpt")
-        if limit_val_batches and task.last_validation_step != trainer.global_step:
-            # A step budget may end before the first epoch boundary. Evaluate
-            # that final state once, using the same configured validation limit.
-            trainer.validate(task)
+        with swanlab_session(trainer):
+            trainer.fit(task, ckpt_path=resume)
+            # A step budget may end before the first epoch boundary.
+            trainer.save_checkpoint(folder / "checkpoints" / "last.ckpt")
+            if limit_val_batches and task.last_validation_step != trainer.global_step:
+                trainer.validate(task)
         return trainer
     finally:
         if inherited is None:
