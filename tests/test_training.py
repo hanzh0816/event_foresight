@@ -522,6 +522,7 @@ def test_training_loaders_always_use_one_step_targets(tmp_path, monkeypatch, sta
     monkeypatch.setattr('foresight.data.dataset_from_config', dataset_factory)
     loader = task._loader(split)
     assert loader.dataset is examples
-    assert observed == [(split, {'future_rgb': True, 'prediction_frames': 1,
+    assert observed == [(split, {'future_rgb': True, 'future_events': False,
+                                 'prediction_frames': 1,
                                  'target_only': stage == 'detector'})]
     assert task.config['data']['prediction_frames'] == 4
