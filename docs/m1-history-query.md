@@ -24,11 +24,11 @@ q_j^{(0)}=z_{a_j}+e_{\rm query},\qquad
 
 `configs/event_no_align_beta01_history_query.yaml` 继承已有 beta=0.1 配方，仅增加 `query_init: history` 和独立输出目录 `$Work/outputs/v31_m1_beta01_history_query`。保持 `smooth_l1_beta=0.1`、`align_weight=0`、冻结 DINO、随机 predictor/RVT 初始化及四路 next-step 监督，不加载 M1 predictor 权重，不增加 cosine、变化加权或额外监督。
 
-默认每卡 batch 1、梯度累积 1、40 epochs、seed 42、predictor lr `1e-4`、Event lr `2e-4`。正式对照沿用已完成 M1 beta=0.1 运行的 GPU 数、每卡 batch、累积、seed、划分和训练预算；以下单卡命令仅演示仓库默认启动。在 Delta 的本分支 checkout 内执行：
+默认每卡 batch 1、梯度累积 1、40 epochs、seed 42、predictor lr `1e-4`、Event lr `2e-4`。正式对照沿用已完成 M1 beta=0.1 运行的 GPU 数、每卡 batch、累积、seed、划分和训练预算；以下单卡命令仅演示仓库默认启动。在项目环境中进入本分支的仓库目录再运行。
 
 ```bash
-export Work=/data3/hzh
-CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresight.train \
+export Work=/absolute/path/to/work
+CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
   --config configs/event_no_align_beta01_history_query.yaml
 ```
 
@@ -37,7 +37,7 @@ CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresig
 只有本实验自己的训练中断后才恢复：
 
 ```bash
-CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresight.train \
+CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
   --config configs/event_no_align_beta01_history_query.yaml \
   --resume "$Work/outputs/v31_m1_beta01_history_query/checkpoints/last.ckpt"
 ```
@@ -49,9 +49,9 @@ CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresig
 训练默认不加载检测头，按四路平均 validation SmoothL1 选择 `best.ckpt`。正式 val/test 均使用该文件，复用已有 v3.1 共享检测头；不要求评测 `best_foreground.ckpt`。评测配置使用完整 val/test、单步 50 ms、正确 Event、相同样本协议：
 
 ```bash
-CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresight.evaluate \
+CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate \
   --config configs/evaluate_m1_beta01_history_query.yaml
-CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresight.evaluate \
+CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate \
   --config configs/evaluate_m1_beta01_history_query_test.yaml
 ```
 
@@ -61,11 +61,11 @@ CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresig
 
 针对性测试位于 `tests/test_history_query.py`，并扩展 `tests/test_dino_world.py` 的现有检查，覆盖：首个 block 的实际 query 输入、非单调截止时刻、缺失 anchor 拒绝、四路 RGB/Event 因果梯度、未来 query 时间编码、rollout 使用预测反馈、activation checkpointing 与 BF16、forecaster 配置透传、旧默认参数契约和不同 query 模式的 checkpoint 拒绝，以及训练/评测配置差异。
 
-2026-12-10 在 Delta 独立源码目录 `/home/hzh/code/event/m1-ablations-20261210-NOZvK8/history_query` 验证：
+2026-12-10 在独立的 `history_query` 源码目录完成验证。
 
 - 全套测试 **242 passed**，包含上述新增模式与原有训练、恢复、评测功能。
 - RTX 4090 GPU 2、BF16、batch 1、2 workers、activation checkpointing 开启，真实 DSEC 上完成 3 个 optimizer steps 与 2 个 validation batches，再从 `last.ckpt` 恢复到第 4 步并验证。
 - predictor 与 Event 两个 optimizer 参数组均有非零更新；冻结 DINO 权重与官方初始化逐项一致。保存及恢复后的配置、architecture 均保持 `query_init=history`、beta=0.1、align_weight=0。
 - 配置解析确认相对 M1 beta=0.1 只有 `model.predictor.query_init` 和 `output_dir` 改变，val/test 均引用本实验的 `best.ckpt`。
 
-日志与验证脚本在隔离源码目录的父目录；训练、checkpoint 和 `validation.json` 在 `/data3/hzh/outputs/m1_ablations_validation_20261210_NOZvK8/history_query/`。这些是短程功能检查，不是正式实验结果；正式训练与检测 AP 尚未运行。本地主机仅编辑和静态检查。
+日志与验证脚本在隔离源码目录的父目录；训练、checkpoint 和 `validation.json` 在 `$Work/outputs/m1_ablations_validation_20261210_NOZvK8/history_query/`。这些是短程功能检查，不是正式实验结果；正式训练与检测 AP 尚未运行。
