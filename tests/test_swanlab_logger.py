@@ -17,12 +17,29 @@ import pytest
 import requests
 
 from foresight.swanlab_logger import swanlab_session, training_loggers
+from foresight.swanlab_store import shared_log_dir
 
 
 @pytest.fixture(autouse=True)
 def isolate_dashboard(tmp_path, monkeypatch):
     monkeypatch.setenv("Work", str(tmp_path))
     monkeypatch.delenv("FORESIGHT_SWANLAB_DIR", raising=False)
+
+
+def test_dashboard_follows_work_across_hosts(tmp_path, monkeypatch):
+    for root in (tmp_path / "first", tmp_path / "other volume"):
+        monkeypatch.setenv("Work", str(root))
+        assert shared_log_dir() == root / "outputs/swanlog"
+
+
+@pytest.mark.parametrize("value", [None, "", "relative", "/data/$UNEXPANDED"])
+def test_dashboard_requires_valid_work(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("Work")
+    else:
+        monkeypatch.setenv("Work", value)
+    with pytest.raises(ValueError, match="Work"):
+        shared_log_dir()
 
 
 def test_nonzero_rank_never_starts_swanlab(tmp_path, monkeypatch):
