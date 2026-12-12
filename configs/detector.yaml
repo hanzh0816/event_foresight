@@ -1,6 +1,6 @@
 # Frozen DSEC-trained DINO-world predictor -> newly initialized detection head.
 data:
-  root: /data3/hzh/DSEC
+  root: $Work/DSEC
   image_size: [448, 896]
   sample_history_frames: 40
   context_frames: 4
@@ -15,7 +15,7 @@ data:
   prefetch_factor: 1
 
 model:
-  encoder_checkpoint: /data3/hzh/models/dino_world/dinov2_vitb14_reg4_pretrain.pth
+  encoder_checkpoint: $Work/models/dino_world/dinov2_vitb14_reg4_pretrain.pth
   predictor_checkpoint: null # Supply --predictor-checkpoint when training the head.
   predictor:
     hidden_dim: 768

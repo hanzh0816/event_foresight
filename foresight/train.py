@@ -13,7 +13,7 @@ from lightning.pytorch.strategies import DDPStrategy
 import torch
 import yaml
 
-from .config import ROOT, load_config, resolve_path
+from .config import load_config, resolve_path, work_root
 from .swanlab_logger import swanlab_session, training_loggers
 from .training import CHECKPOINT_FORMAT, DetectorTask, PredictorTask
 
@@ -130,7 +130,7 @@ def run(config, *, stage="detector", resume=None, output_dir=None, max_steps=Non
         folder = Path(inherited)
     else:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-        folder = ROOT / "outputs" / f"{stage}_{stamp}"
+        folder = work_root() / "outputs" / f"{stage}_{stamp}"
     config["output_dir"] = str(folder)
     os.environ["FORESIGHT_TRAIN_OUTPUT"] = str(folder)
     try:

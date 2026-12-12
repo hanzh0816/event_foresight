@@ -26,7 +26,10 @@ DSEC 适配沿用四帧、名义 50ms 时间间隔与原 resize，训练序列�
 
 ## 安装与手动下载权重
 
+将 `/absolute/path/to/work` 换成实际的绝对路径。训练和看板需指定相同的 `Work`。
+
 ```bash
+export Work=/absolute/path/to/work
 python -m pip install -e '.[test]'
 ```
 
@@ -34,22 +37,22 @@ python -m pip install -e '.[test]'
 
 - 来源：[facebookresearch/dinov2](https://github.com/facebookresearch/dinov2)
 - 文件：[dinov2_vitb14_reg4_pretrain.pth](https://dl.fbaipublicfiles.com/dinov2/dinov2_vitb14/dinov2_vitb14_reg4_pretrain.pth)
-- 建议存放位置：`/data3/hzh/models/dino_world/dinov2_vitb14_reg4_pretrain.pth`
+- 建议存放位置：`$Work/models/dino_world/dinov2_vitb14_reg4_pretrain.pth`
 
 在需要运行模型的服务器上手动执行：
 
 ```bash
-mkdir -p /data3/hzh/models/dino_world
+mkdir -p "$Work/models/dino_world"
 curl -fL --retry 3 -C - \
   'https://dl.fbaipublicfiles.com/dinov2/dinov2_vitb14/dinov2_vitb14_reg4_pretrain.pth' \
-  -o /data3/hzh/models/dino_world/dinov2_vitb14_reg4_pretrain.pth
+  -o "$Work/models/dino_world/dinov2_vitb14_reg4_pretrain.pth"
 ```
 
 在 `configs/predictor.yaml` 和 `configs/detector.yaml` 中直接配置下载文件的路径：
 
 ```yaml
 model:
-  encoder_checkpoint: /data3/hzh/models/dino_world/dinov2_vitb14_reg4_pretrain.pth
+  encoder_checkpoint: $Work/models/dino_world/dinov2_vitb14_reg4_pretrain.pth
 ```
 
 构建模型时使用 `weights_only=True` 严格加载官方原始 state_dict，不自动下载、不调用 torch.hub。模型入口支持 PyTorch 新旧序列化格式。
@@ -58,7 +61,7 @@ DINO-world predictor 与 768 维检测头均需后续训练生成 checkpoint。�
 
 ## 后续训练入口
 
-`foresight.train` 默认将各实验曲线写入 `outputs/swanlog/`。设置 `Work` 后使用 `$Work/outputs/swanlog/`。运行一次 `python -m foresight.swanlab_watch`，即可自动查看新实验。各输出目录保留原始 CSV 指标。无需公网或登录。启动看板、离线安装和跨实验对比见 [SwanLab 使用说明](docs/swanlab.md)。
+`foresight.train` 将各实验的曲线统一写入 `$Work/outputs/swanlog/`。运行一次 `python -m foresight.swanlab_watch`，即可自动查看新实验。各输出目录保留原始 CSV 指标。无需公网或登录。启动看板、离线安装和跨实验对比见 [SwanLab 使用说明](docs/swanlab.md)。
 
 以下是准备好的运行命令；本次代码变更没有启动 DSEC 训练，也没有下载权重。先设置 YAML 的 `data.root` 和 `model.encoder_checkpoint`。正式训练要求 CUDA。
 
@@ -99,7 +102,7 @@ CUDA_VISIBLE_DEVICES=0 python -m foresight.train --stage predictor \
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate \
-  --config configs/detector.yaml --split val --data-root /data3/hzh/DSEC \
+  --config configs/detector.yaml --split val --data-root "$Work/DSEC" \
   --checkpoint outputs/dino_world_detector/checkpoints/best.ckpt \
   --output outputs/dino_world_val.json
 
