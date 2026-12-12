@@ -2,15 +2,31 @@
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
+import re
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+_ENV_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def work_root():
+    """Read the case-sensitive runtime root without an implicit machine default."""
+    value = os.environ.get("Work")
+    if value is None or not value.strip():
+        raise ValueError("Set Work to the absolute path of your runtime root")
+    path = Path(value).expanduser()
+    if not path.is_absolute() or _ENV_VAR.search(str(path)):
+        raise ValueError("Work must be an absolute path with no unexpanded environment variables")
+    return path.resolve()
 
 
 def resolve_path(value):
     path = Path(value).expanduser()
+    if path.parts and path.parts[0] in ("$Work", "${Work}"):
+        return work_root().joinpath(*path.parts[1:]).resolve()
     return (path if path.is_absolute() else ROOT / path).resolve()
 
 
