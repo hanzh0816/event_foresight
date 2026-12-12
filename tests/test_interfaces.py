@@ -32,15 +32,17 @@ import foresight.train
 from foresight.config import load_config
 assert load_config('configs/detector.yaml')['model']['dinof_checkpoint'].endswith('dinof.pt')
 '''
-    env = dict(os.environ, PYTHONPATH=str(ROOT), CUDA_VISIBLE_DEVICES="")
+    env = dict(os.environ, Work=str(tmp_path), PYTHONPATH=str(ROOT), CUDA_VISIBLE_DEVICES="")
     result = subprocess.run([sys.executable, "-c", script], cwd=tmp_path,
                             env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_config_paths_are_project_relative(tmp_path, monkeypatch):
+    monkeypatch.setenv("Work", str(tmp_path / "runtime"))
     monkeypatch.chdir(tmp_path)
     config = load_config("configs/detector.yaml")
+    assert Path(config["data"]["root"]) == tmp_path / "runtime/DSEC"
     assert Path(config["model"]["dinof_checkpoint"]).is_absolute()
     assert config["data"]["image_size"] == [448, 896]
     assert config["runtime"]["encoder_chunk_size"] == 1
