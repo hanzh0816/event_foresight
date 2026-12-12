@@ -12,6 +12,7 @@ import yaml
 
 from .config import load_config, resolve_path
 from .future_event_training import FutureEventTask
+from .swanlab_logger import swanlab_session
 from .train import batch_limit, make_trainer, resume_config
 
 
@@ -73,10 +74,11 @@ def run(config, *, output_dir, max_steps=None, epochs=None, limit_train_batches=
             "keep_epoch_checkpoints": options.get("keep_epoch_checkpoints", False),
             "resume_data_policy": "standard Lightning; use epoch-boundary checkpoints for exact epoch coverage",
         }, indent=2) + "\n")
-    trainer.fit(task, ckpt_path=resume)
-    trainer.save_checkpoint(folder / "checkpoints" / "last.ckpt")
-    if limit_val_batches and task.last_validation_step != trainer.global_step:
-        trainer.validate(task)
+    with swanlab_session(trainer):
+        trainer.fit(task, ckpt_path=resume)
+        trainer.save_checkpoint(folder / "checkpoints" / "last.ckpt")
+        if limit_val_batches and task.last_validation_step != trainer.global_step:
+            trainer.validate(task)
     return trainer
 
 
