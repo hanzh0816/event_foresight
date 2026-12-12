@@ -3,12 +3,14 @@
 import argparse
 from pathlib import Path
 
+from foresight.config import work_root
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", default="/data3/hzh/models/event_foresight")
+    parser.add_argument("--root", help="Checkpoint directory (default: $Work/models/event_foresight)")
     args = parser.parse_args(argv)
-    source = Path(args.root).expanduser().resolve()
+    source = Path(args.root).expanduser().resolve() if args.root else work_root() / "models/event_foresight"
     for filename in ("dinof.pt", "detector.pt", "assets.json"):
         if not (source / filename).is_file():
             raise FileNotFoundError(f"Missing shared asset: {source / filename}")
