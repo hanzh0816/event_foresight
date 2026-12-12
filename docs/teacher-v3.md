@@ -70,7 +70,7 @@ v3_teacher_experiment/
   metrics_test.json
 ```
 
-每个训练子目录默认包含 CSV 与 [SwanLab 本地日志](swanlab.md)。Teacher 的 `best.ckpt` 选择 phase-zero validation 总对齐损失最低的状态，detector 的 `best.ckpt` 选择 phase-zero validation AP 最高的状态。`last.ckpt` 保存完整模型、optimizer、scheduler 和训练进度，用于恢复。
+每个训练子目录保存各自的 CSV。Teacher 与 detector 的曲线汇入同一个 [SwanLab 本地看板](swanlab.md)。Teacher 的 `best.ckpt` 选择 phase-zero validation 总对齐损失最低的状态，detector 的 `best.ckpt` 选择 phase-zero validation AP 最高的状态。`last.ckpt` 保存完整模型、optimizer、scheduler 和训练进度，用于恢复。
 
 默认拒绝重用已有实验目录。恢复已停止且有 `last.ckpt` 的实验：
 
