@@ -49,7 +49,7 @@ export Work=/absolute/path/to/work
 python3 -m pip install -e '.[event,test]'
 ```
 
-默认目录如下；若实际目录布局不同，修改 YAML 的对应字段，不需要沿用任何 Delta 路径。
+默认目录如下；若实际目录布局不同，修改 YAML 的对应字段。
 
 | 内容 | 默认路径 | 配置字段 |
 |---|---|---|
@@ -114,11 +114,11 @@ CUDA_VISIBLE_DEVICES=0 python3 -m foresight.evaluate \
 
 ## 验证记录
 
-2026-12-11 对实现版本 `a0bcc18`（评测配置精简前）在 Delta 的独立源码目录 `/home/hzh/code/event/m1-rgb-event-gate-20261211-UlQ3jE` 完成验证。本机只编辑、阅读和执行 Git 操作，没有运行项目代码或测试。
+2026-12-11 对实现版本 `a0bcc18`（评测配置精简前）在独立源码目录完成验证。
 
 - 全部测试 **245 passed**，包括恒等初始化、非零门控下各 next-step 的因果截止、两步梯度传播、异步 anchor、无 anchor 恒等、rollout memory 固定、Event-off、优化器分组、严格 checkpoint 加载及训练/评测配置对照。
-- 使用 `vjepa2-312` 环境，PyTorch `2.14.1+cu130`、Lightning `2.6.6`；GPU 1/5（RTX 4090），双卡 DDP、BF16、每卡 batch 1、每卡 2 workers。真实 DSEC 训练 3 个 optimizer steps，每卡验证 2 batches，保存 checkpoint 后恢复到第 4 步并再次验证。
+- 使用 PyTorch `2.14.1+cu130`、Lightning `2.6.6`；GPU 1/5（RTX 4090），双卡 DDP、BF16、每卡 batch 1、每卡 2 workers。真实 DSEC 训练 3 个 optimizer steps，每卡验证 2 batches，保存 checkpoint 后恢复到第 4 步并再次验证。
 - 恢复后保持 `rgb_gate`、瓶颈 128、原 anchor 规则、beta=0.1 与 align=0。门控新增 **199,040** 个参数，末层 weight/bias 均已产生非零更新；两个 optimizer 参数组均有更新，所有保存的参数 step 为 4。冻结 DINO 权重与官方初始化逐项相等。
 - 正式 40-epoch 训练、8 GPU batch 8 的资源测量及完整检测 AP 评测未运行。本次验证确认训练与恢复可用，不代表预测收益。
 
-源码目录保留 `tests.log`、`smoke.log`、`resume.log`、`smoke.yaml`、`resume.yaml` 与 `verify_smoke.py`。训练产物和检查结果位于 `/data3/hzh/outputs/m1_rgb_event_gate_validation_20261211_UlQ3jE/`，其中 `validation.json` 记录上述 checkpoint 检查，`train/` 保存短程配置和权重。
+源码目录保留 `tests.log`、`smoke.log`、`resume.log`、`smoke.yaml`、`resume.yaml` 与 `verify_smoke.py`。训练产物和检查结果位于 `$Work/outputs/m1_rgb_event_gate_validation_20261211_UlQ3jE/`，其中 `validation.json` 记录上述 checkpoint 检查，`train/` 保存短程配置和权重。

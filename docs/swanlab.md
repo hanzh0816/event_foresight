@@ -21,22 +21,24 @@ python -m pytest -q tests/test_swanlab_logger.py
 
 ## 启动一次，查看所有新实验
 
-在训练使用的 Python 环境中进入仓库，设置与训练相同的 `Work`。以 Delta 为例，可以在第一次训练前启动看板。
+训练和看板共用同一个 `Work`。实验产物按 `$Work/outputs/<实验名>/` 分开存放，所有实验的曲线统一写入同级的 **`$Work/outputs/swanlog/`**。指定 `--output-dir` 只改变该次训练的产物目录。
+
+在训练服务器上激活项目环境并进入仓库。将下面的占位路径换成实际的绝对路径。若已设置 `Work`，直接执行第二行即可。可以在首次训练前启动看板。
 
 ```bash
-export Work=/data3/hzh
+export Work=/absolute/path/to/work
 python -m foresight.swanlab_watch
 ```
 
-看板只监听服务器的 `127.0.0.1:5093`，可用 `--port` 改端口。需要断开 SSH 后继续运行时，在 tmux 中启动。浏览器所在电脑可用 SSH 转发端口。
+看板只监听服务器的 `127.0.0.1:5093`，可用 `--port` 改端口。需要断开 SSH 后继续运行时，在 tmux 中启动。若在另一台电脑上打开浏览器，在该电脑执行以下命令，将 `user@host` 换成训练服务器的 SSH 地址或别名。
 
 ```bash
-ssh -N -L 5093:127.0.0.1:5093 Delta
+ssh -N -L 5093:127.0.0.1:5093 user@host
 ```
 
 打开[多实验曲线页](http://127.0.0.1:5093/charts)。在其他终端按原命令训练，保持相同的 `Work` 即可。项目首页和曲线页在可见时每 5 秒检查一次实验和曲线索引，有新增时自动刷新页面。已有曲线的数据点由 SwanBoard 持续更新。查看单次实验的详情时，页面不会因其他实验启动而重载。
 
-各分支共用 `$Work/outputs/swanlog/`。即使指定不同的 `--output-dir`，曲线仍写入同一看板。旧分支未使用 `Work` 时默认写入仓库的 `outputs/swanlog/`。如需单独分组，在训练与看板两边设置相同的绝对路径，例如 `export FORESIGHT_SWANLAB_DIR="$HOME/experiments/swanlog"`。
+默认路径要求 `Work` 是非空绝对路径，变量名区分大小写。若要单独分组，可在训练和看板两边设置相同的 `FORESIGHT_SWANLAB_DIR`，例如 `export FORESIGHT_SWANLAB_DIR="$Work/outputs/ablation/swanlog"`。执行 `unset FORESIGHT_SWANLAB_DIR` 可恢复默认路径。
 
 看板读取该目录的 `runs.swanlab` 索引，不会递归合并散落在旧输出目录里的数据库。查看旧目录或导出的副本时，保留完整的 `swanlog/`，使用 `FORESIGHT_SWANLAB_DIR=/path/to/swanlog python -m foresight.swanlab_watch --port 5094`。SDK 提示的原生 `swanlab watch` 也能读取已有目录，新增实验需要手动刷新网页。
 

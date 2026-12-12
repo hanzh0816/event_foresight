@@ -1,7 +1,6 @@
 """RGB-conditioned Event memory: initialization, gradients, and causal reuse.
 
-Use small tensors without DINO/RVT assets. Run these tests on Delta; local
-project execution is intentionally excluded from the development workflow.
+Use small tensors without DINO/RVT assets.
 """
 
 from unittest.mock import patch
