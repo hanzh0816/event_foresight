@@ -4,7 +4,7 @@
 
 配置继承 `configs/event_no_align.yaml`，沿用 M1 的样本集合、四包历史、50 ms 间隔、RVT-S/FPN 和 8 层双路 Cross-Attention。DINOv2 冻结。当前配置不加载 Event 预训练权重，不构造 Event decoder，alignment 和 Event auxiliary loss 均为 0，训练无需 detector checkpoint。
 
-2026-12-07：完成代码与配置的静态整理，尚未在本机或 Delta 运行。吞吐、显存和预测收益待服务器验证。
+2026-12-07：完成代码与配置的静态整理，尚未运行。吞吐、显存和预测收益待服务器验证。
 
 ## 输入与模型
 
@@ -63,7 +63,7 @@ L = mean(SmoothL1(predicted_features, stop_gradient(target), beta=1))
 在仓库目录设置数据根路径。以下卡号为示例：
 
 ```bash
-export Work=/data3/hzh
+export Work=/absolute/path/to/work
 CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
   --config configs/event_f3.yaml --batch-size 1
 ```
@@ -115,7 +115,7 @@ RGB 图像尺寸为 `640×480`，默认相邻时刻间隔 50 ms。预测步数�
 
 ## 服务器验证
 
-正式训练前，在 Delta 完成以下检查并记录结果：
+正式训练前，在训练服务器完成以下检查并记录结果。
 
 - 真实 DSEC 的 batch 1 和 batch 大于 1 能完成前向、反向；空事件窗口能够加载，F³ 编码表、局部 CNN 和 RVT 都收到梯度。
 - 调整较晚的历史包不改变较早 query 的输出，确认原有因果边界仍成立。

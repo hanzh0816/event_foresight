@@ -2,7 +2,7 @@
 
 实现分支 `codex/event-future-ssl`，基于 `codex/event-rgb-v31@403ad5c`，包含 HDF5 Dataset 缓存优化。保留 v3.1 的 RVT-S、FPN、768 维接口和双路 Cross-Attention，在 RVT 输出上增加训练用的未来 Event decoder。新配置均关闭 M2 的历史 RGB alignment。
 
-实现日期：2026-12-03。2026-12-04 已在 Delta 完成真实 DSEC 数据的短程训练、两卡 DDP、权重迁移及恢复验证，记录见文末。下面的超参数是实验起点，尚无收敛或 AP 结果。
+实现日期：2026-12-03。2026-12-04 已完成真实 DSEC 数据的短程训练、两卡 DDP、权重迁移及恢复验证，记录见文末。下面的超参数是实验起点，尚无收敛或 AP 结果。
 
 ## 训练路径
 
@@ -20,7 +20,7 @@
 在仓库目录设置本机数据根路径。以下 GPU 卡号为示例：
 
 ```bash
-export Work=/data3/hzh
+export Work=/absolute/path/to/work
 
 # 随机初始化，直接联合训练 RGB + Event future loss
 CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
@@ -151,9 +151,9 @@ Event-only 预训练：L = L_event
 
 实验判断以匹配选点的 future detection 为准，同时比较 future Event 指标与零输出、历史持久化基线，并记录 Event 错配/关闭的配对结果。
 
-## Delta 短程验证：2026-12-04
+## 短程验证记录（2026-12-04）
 
-代码基线为 `4109d35`，另含本轮卷积权重布局修复。环境为 RTX 4090 24 GiB、PyTorch `2.14.1+cu130`、Lightning `2.6.6`，使用 `vjepa2-312` 环境和 0、1 号卡。训练均采用 BF16、每卡 batch=2、梯度累积=1，保持正式模型与输入尺寸。
+代码基线为 `4109d35`，另含本轮卷积权重布局修复。环境为 RTX 4090 24 GiB、PyTorch `2.14.1+cu130`、Lightning `2.6.6`，使用两张 GPU。训练均采用 BF16、每卡 batch=2、梯度累积=1，保持正式模型与输入尺寸。
 
 | 路径 | 完成的训练与验证 |
 | --- | --- |
@@ -172,10 +172,10 @@ Event-only 预训练：L = L_event
 
 本轮发现 decoder、RVT LSTM 和 FPN 的 1×1 卷积会触发 `Grad strides do not match bucket view strides`。这些位置的激活和梯度采用 channels-last，而权重采用默认布局。修复将对应权重在构造时设为 channels-last；GPU 对照中输出与梯度逐元素一致，最终两卡运行不再出现该警告。模型结构、参数值、loss 和数据协议保持一致。
 
-同日检查公共检测头，确认 `input_proj` 存在相同问题，也已将其权重设为 channels-last。投影层的输出和梯度逐元素一致；完整检测头输出一致，反向传播的微小差异在未修改模型的重复运行中同样存在。完整检测头通过 BF16、batch=2 的两卡两步优化，未再出现梯度布局警告。DINOv2 teacher 的主 adapter 和时序 adapter 在本次定向前后向中权重与梯度布局匹配，未作修改。脚本及结果保存在 Delta 的 `/data3/hzh/outputs/debug_event_ddp_branches_20261204/`。
+同日检查公共检测头，确认 `input_proj` 存在相同问题，也已将其权重设为 channels-last。投影层的输出和梯度逐元素一致；完整检测头输出一致，反向传播的微小差异在未修改模型的重复运行中同样存在。完整检测头通过 BF16、batch=2 的两卡两步优化，未再出现梯度布局警告。DINOv2 teacher 的主 adapter 和时序 adapter 在本次定向前后向中权重与梯度布局匹配，未作修改。脚本及结果保存在 `$Work/outputs/debug_event_ddp_branches_20261204/`。
 
 每卡峰值已分配显存：单卡 SSL 约 3.75 GiB，单卡联合训练约 6.64 GiB；两卡 SSL 约 3.78 GiB，联合微调约 7.04 GiB。数字来自 `torch.cuda.max_memory_allocated()`；两卡联合微调的 allocator reserved 峰值约 8.09 GiB。短程运行包含初始化、worker 启动和 checkpoint 保存，未据此估算正式训练吞吐。
 
 环境仍会提示 PyTorch `AccumulateGrad` stream mismatch。此次运行未出现死锁、非有限 loss 或缺失梯度；该提示涉及的潜在性能开销尚未测量。Lightning 对验证日志提出的 `sync_dist=True` 建议无需照搬：当前代码已先做全局归约，再记录汇总值。
 
-Delta 工作目录为 `/home/hzh/code/event/event-future-ssl-debug`。临时脚本、配置快照、日志、checkpoint、清单摘要和代码补丁保存在 `/data3/hzh/outputs/debug_event_future_ssl_20261204/`，其中 `source_commit.txt` 和 `source.patch` 记录代码状态。这些 checkpoint 仅用于实现验证。
+临时脚本、配置快照、日志、checkpoint、清单摘要和代码补丁保存在 `$Work/outputs/debug_event_future_ssl_20261204/`，其中 `source_commit.txt` 和 `source.patch` 记录代码状态。这些 checkpoint 仅用于实现验证。
