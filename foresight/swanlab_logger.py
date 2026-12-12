@@ -3,14 +3,13 @@
 from argparse import Namespace
 from contextlib import nullcontext
 from importlib.util import find_spec
-import os
 from pathlib import Path
 
 from lightning.pytorch.loggers import CSVLogger, Logger
 from lightning.pytorch.loggers.logger import rank_zero_experiment
 from lightning.pytorch.utilities.rank_zero import rank_zero_only
 
-from .config import resolve_path
+from .swanlab_store import PROJECT, registry_lock, shared_log_dir
 
 
 def training_loggers(folder, stage, *, tag=str):
@@ -25,13 +24,11 @@ def swanlab_session(trainer):
 
 
 class LocalSwanLabLogger(Logger):
-    name = "event-foresight"
+    name = PROJECT
 
     def __init__(self, folder, stage, *, version, tag=str):
         super().__init__()
         folder = Path(folder)
-        shared_dir = os.environ.get("FORESIGHT_SWANLAB_DIR")
-        self._log_dir = str(resolve_path(shared_dir) if shared_dir else folder / "swanlog")
         self._version = version
         self._experiment_name = f"{folder.name[:64]}-{stage}-v{version}"
         self._tag = tag
@@ -44,7 +41,7 @@ class LocalSwanLabLogger(Logger):
 
     @property
     def log_dir(self):
-        return self._log_dir
+        return str(shared_log_dir())
 
     @property
     @rank_zero_experiment
@@ -54,14 +51,24 @@ class LocalSwanLabLogger(Logger):
             if find_spec("swanboard") is None:
                 raise ModuleNotFoundError("Local logging requires swanlab[dashboard]. See docs/swanlab.md")
             import swanlab
+            from swanlab.deprecated.local import LocalCallbacker
 
-            self._run = swanlab.init(
-                project=self.name, name=self._experiment_name, log_dir=self.log_dir,
-                mode="local", parallel="none",
-                # Avoid inherited HTTP callbacks and invoking package managers.
-                settings={"integration": {"webhook": {"url": ""}},
-                          "probe": {"requirements": False}},
-            )
+            directory = shared_log_dir()
+            lock = registry_lock(directory)
+            with lock:
+                self._run = swanlab.init(
+                    project=self.name, name=self._experiment_name, log_dir=str(directory),
+                    mode="local", parallel="none",
+                    # Avoid inherited HTTP callbacks and invoking package managers.
+                    settings={"integration": {"webhook": {"url": ""}},
+                              "probe": {"requirements": False}},
+                )
+            # In 0.10.7 a background thread registers each new metric with
+            # several queries. Concurrent registrations can drop a whole batch.
+            # Lock this run's registration only, leaving point writes parallel.
+            for callback in self._run._callbacker.registered_callbacks:
+                if isinstance(callback, LocalCallbacker):
+                    callback._create_column = lock(callback._create_column)
         return self._run
 
     @rank_zero_only
