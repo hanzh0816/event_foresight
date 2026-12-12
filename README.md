@@ -12,19 +12,21 @@
 
 ## 安装与权重
 
+将 `/absolute/path/to/work` 换成实际的绝对路径。训练和看板需指定相同的 `Work`。
+
 ```bash
-cd /home/hzh/code/event/event_foresight
+export Work=/absolute/path/to/work
 python -m pip install -e '.[test]'
 python scripts/link_checkpoints.py
 ```
 
-运行需要 CUDA。默认权重目录为 `/data3/hzh/models/event_foresight/`，包含 `dinof.pt`、`detector.pt` 和 `assets.json`；`checkpoints` 通过软链接访问它们。使用其他目录时，先准备好这些文件，再建立链接：
+运行需要 CUDA。默认权重目录为 `$Work/models/event_foresight/`，包含 `dinof.pt`、`detector.pt` 和 `assets.json`；`checkpoints` 通过软链接访问它们。使用其他目录时，先准备好这些文件，再建立链接：
 
 ```bash
 python scripts/link_checkpoints.py --root /path/to/checkpoints
 ```
 
-DSEC 数据根目录在 `configs/*.yaml` 的 `data.root` 中设置。配置内的相对路径以项目根目录解析，输出默认保存到 `outputs/`。
+DSEC 数据根目录由 `configs/*.yaml` 的 `data.root` 指定。默认的 `detector.yaml` 和 `predictor.yaml` 使用 `$Work/DSEC`。配置中的普通相对路径依旧按仓库根目录解析。
 
 ## DSEC 数据检查
 
@@ -56,7 +58,7 @@ CUDA_VISIBLE_DEVICES=3 python -m foresight.infer \
 
 ```bash
 CUDA_VISIBLE_DEVICES=3 python -m foresight.evaluate \
-  --split val --data-root /data3/hzh/DSEC \
+  --split val --data-root "$Work/DSEC" \
   --output outputs/rgb_val.json
 ```
 
@@ -66,7 +68,7 @@ CUDA_VISIBLE_DEVICES=3 python -m foresight.evaluate \
 
 ## 训练
 
-`foresight.train` 默认将各实验曲线写入 `outputs/swanlog/`。设置 `Work` 后使用 `$Work/outputs/swanlog/`。运行一次 `python -m foresight.swanlab_watch`，即可自动查看新实验。各输出目录保留原始 CSV 指标。无需公网或登录。启动看板、离线安装和跨实验对比见 [SwanLab 使用说明](docs/swanlab.md)。
+`foresight.train` 将各实验的曲线统一写入 `$Work/outputs/swanlog/`。运行一次 `python -m foresight.swanlab_watch`，即可自动查看新实验。各输出目录保留原始 CSV 指标。无需公网或登录。启动看板、离线安装和跨实验对比见 [SwanLab 使用说明](docs/swanlab.md)。
 
 默认冻结 Encoder/PCA/Predictor，仅训练检测头。已有 RGB Detector 用于初始化；从头训练时将 `model.detector_checkpoint` 设为 `null`。
 
@@ -82,13 +84,13 @@ CUDA_VISIBLE_DEVICES=3,5 python -m foresight.train \
   --stage predictor --config configs/predictor.yaml
 ```
 
-训练自动使用全部可见 GPU。`data.batch_size` 为每卡 batch，有效 batch 为每卡 batch × GPU 数 × `accumulation_steps`。日志、配置和 checkpoint 保存到 `outputs/<stage>_<time>/`。
+训练自动使用全部可见 GPU。`data.batch_size` 为每卡 batch，有效 batch 为每卡 batch × GPU 数 × `accumulation_steps`。默认将 CSV、配置和 checkpoint 保存到 `$Work/outputs/<stage>_<time>/`。
 
 恢复同阶段训练：
 
 ```bash
 CUDA_VISIBLE_DEVICES=3,5 python -m foresight.train --stage detector \
-  --resume outputs/detector_RUN/checkpoints/last.ckpt
+  --resume "$Work/outputs/detector_RUN/checkpoints/last.ckpt"
 ```
 
 `--resume` 恢复模型、优化器、调度器和训练步数，不接受导入的 `dinof.pt`/`detector.pt`。保持原 GPU 数和 batch 设置；epoch 中途恢复可能重读该轮开头的样本。
