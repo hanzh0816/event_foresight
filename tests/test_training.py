@@ -226,6 +226,26 @@ def test_validation_sampler_no_duplicates_and_empty_rank_placeholder():
     assert list(empty) == [0] and len(empty) == 1
 
 
+def test_swanlab_tags_preserve_checkpoint_and_csv_names():
+    from foresight.training.monitoring import swanlab_tag, validation_scalars
+
+    scalars = validation_scalars({
+        "metrics": {"prediction_loss": 0.3, "foreground_l1": 0.1, "AP": 0.25},
+        "per_class": {"car": {"AP": 0.2}, "bus": {"AP": None}},
+        "metadata": {"num_samples": 5},
+    })
+    assert set(scalars) == {"val_feature_loss", "val_foreground_l1", "val_AP", "val_class/car/AP", "val_samples"}
+    assert {swanlab_tag(key): value for key, value in scalars.items()} == {
+        "monitor/val/prediction_loss": 0.3, "monitor/val/foreground_l1": 0.1,
+        "monitor/val/AP": 0.25, "details/detection/classes/car/AP": 0.2,
+        "details/runtime/val_samples": 5,
+    }
+    assert swanlab_tag("train_loss_step") == "monitor/train/total_loss_step"
+    assert swanlab_tag("train_total_loss_epoch") == "monitor/train/total_loss_epoch"
+    assert swanlab_tag("train_loss_bbox_2_epoch") == "details/detector_aux/layer_2/bbox_epoch"
+    assert swanlab_tag("lr_predictor") == "monitor/lr/predictor"
+
+
 def test_trainer_uses_all_visible_gpus_and_configured_batch_limits(monkeypatch, tmp_path):
     monkeypatch.setattr("foresight.training.runner.torch.cuda.device_count", lambda: 2)
     monkeypatch.setattr("foresight.training.runner.Trainer", lambda **kwargs: kwargs)

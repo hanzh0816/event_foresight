@@ -63,7 +63,7 @@ CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
 
 默认时间由调用层一次性准备并显式传入模型，不额外检查时间值；自定义时间在模型外校验，见[时间边界](docs/v31.md#输入数据与时间边界)。训练命令接受 `--config`、`--batch-size`、`--resume` 和 `--output-dir`。恢复沿用 checkpoint 配方；当前只接受 `event-foresight-v31-training-v2`，旧训练 checkpoint 不再兼容。官方 DINOv2 预训练权重继续使用。字段说明与恢复方式见 [配置与训练预算](docs/v31.md#配置与训练预算)。
 
-观察训练时，在 TensorBoard 的 Scalars 中筛选 `^monitor/`，或打开 Custom Scalars 的 `Training overview`。step 曲线记录主 GPU 的本地 loss，epoch 曲线按样本数汇总所有 GPU；这些训练日志不参与优化或最佳权重选择。其余指标归入 `details/`；完整 CSV 和逐轮验证报告继续保留。启动命令与指标含义见 [训练日志](docs/v31.md#训练日志)。
+训练默认用 SwanLab 本地模式记录曲线，无需联网或登录。以 M1 为例，在服务器运行 `swanlab watch "$Work/outputs/v31_m1/swanlog" --host 127.0.0.1 --port 5092`。主要指标以 `monitor/` 开头，分项以 `details/` 开头。参见[离线安装、访问看板与跨实验对比](docs/swanlab.md)和[训练指标说明](docs/v31.md#训练日志)。
 
 predictor 与检测头都完成后，用同一个冻结头评测：
 
