@@ -144,7 +144,8 @@ def test_training_cli_relocates_data_and_asset_on_resume(monkeypatch, forecast_c
     assert observed["config"]["detector"] == saved["config"]["detector"]
 
 
-def test_scratch_config_keeps_baseline_budget_and_architecture():
+def test_scratch_config_keeps_baseline_budget_and_architecture(tmp_path, monkeypatch):
+    monkeypatch.setenv("Work", str(tmp_path))
     baseline = deepcopy(load_config("configs/detector.yaml"))
     scratch = load_config("configs/detector_from_scratch.yaml")
     baseline["data"]["root"] = scratch["data"]["root"]
