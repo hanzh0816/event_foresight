@@ -1,6 +1,6 @@
 # Default baseline: official frozen DINO-Foresight -> trainable RGB detector.
 data:
-  root: /data3/hzh/DSEC
+  root: $Work/DSEC
   image_size: [448, 896]
   sample_history_frames: 40
   context_frames: 4

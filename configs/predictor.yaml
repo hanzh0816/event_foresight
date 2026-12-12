@@ -1,6 +1,6 @@
 # Optional RGB-only DSEC adaptation. No detector is needed for this stage.
 data:
-  root: /data3/hzh/DSEC
+  root: $Work/DSEC
   image_size: [448, 896]
   sample_history_frames: 40
   context_frames: 4
