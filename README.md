@@ -60,7 +60,7 @@ CUDA_VISIBLE_DEVICES=3 python -m foresight.evaluate \
 
 ## 训练
 
-`foresight.train` 默认在输出目录的 `swanlog/` 记录 SwanLab 本地曲线，同时保留原始 CSV 指标。无需公网或登录。启动看板、离线安装和跨实验对比见 [SwanLab 使用说明](docs/swanlab.md)。
+`foresight.train` 默认将各实验曲线写入 `outputs/swanlog/`。设置 `Work` 后使用 `$Work/outputs/swanlog/`。运行一次 `python -m foresight.swanlab_watch`，即可自动查看新实验。各输出目录保留原始 CSV 指标。无需公网或登录。启动看板、离线安装和跨实验对比见 [SwanLab 使用说明](docs/swanlab.md)。
 
 默认冻结 Encoder/PCA/Predictor，仅训练检测头。已有 RGB Detector 用于初始化；从头训练时将 `model.detector_checkpoint` 设为 `null`。
 
