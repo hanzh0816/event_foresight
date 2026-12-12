@@ -29,20 +29,20 @@ prediction_j = anchor_j + delta_j
 
 `--resume` 会沿用 checkpoint 保存的训练配方，因此只恢复本分支本次实验的 `last.ckpt`；不要把旧 absolute checkpoint 传给 `--resume` 来创建残差实验。
 
-## Delta 训练与验证
+## 训练与验证
 
-仅在 Delta 的本分支 checkout 执行。以下是仓库默认单卡、每卡 batch 1 示例；正式实验替换为与 M1 beta=0.1 相同的 GPU 分配与每卡 batch。训练入口自动使用所有可见 GPU，不需要额外 `torchrun`。
+在项目环境中进入本分支的仓库目录再运行。以下是仓库默认单卡、每卡 batch 1 示例；正式实验替换为与 M1 beta=0.1 相同的 GPU 分配与每卡 batch。训练入口自动使用所有可见 GPU，不需要额外 `torchrun`。
 
 ```bash
-export Work=/data3/hzh
-CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresight.train \
+export Work=/absolute/path/to/work
+CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
   --config configs/event_no_align_beta01_residual.yaml
 ```
 
 中断后恢复：
 
 ```bash
-CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresight.train \
+CUDA_VISIBLE_DEVICES=0 python -m foresight.train \
   --config configs/event_no_align_beta01_residual.yaml \
   --resume "$Work/outputs/v31_m1_beta01_residual/checkpoints/last.ckpt"
 ```
@@ -52,9 +52,9 @@ CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresig
 训练不加载 detector，沿用四个 next-step 的平均 validation prediction loss 选择 `best.ckpt`，再以现有共享冻结检测头评测完整 val/test。只评测 `best.ckpt`，不要求评测 `best_foreground.ckpt` 或重评旧 M1。两份配置使用单步预测、`event_mode: correct`、全量样本；若共享检测头实际路径不同，修改 YAML 中的 `detector_checkpoint`。
 
 ```bash
-CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresight.evaluate \
+CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate \
   --config configs/evaluate_m1_beta01_residual.yaml
-CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresight.evaluate \
+CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate \
   --config configs/evaluate_m1_beta01_residual_test.yaml
 ```
 
@@ -62,19 +62,19 @@ CUDA_VISIBLE_DEVICES=2 /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m foresig
 
 ## 实现检查
 
-新增 `tests/test_residual_predictor.py` 覆盖各 target 的零残差恒等、非单调 cutoff、无 anchor 拒绝、非零 head 的 RGB/Event 因果性、rollout 使用前一步预测、head 更新后主干/Event 梯度、absolute/residual checkpoint 语义隔离及训练/评测配置。Delta 上的定向检查命令：
+新增 `tests/test_residual_predictor.py` 覆盖各 target 的零残差恒等、非单调 cutoff、无 anchor 拒绝、非零 head 的 RGB/Event 因果性、rollout 使用前一步预测、head 更新后主干/Event 梯度、absolute/residual checkpoint 语义隔离及训练/评测配置。可使用以下命令单独检查这一模块。
 
 ```bash
-CUDA_VISIBLE_DEVICES= /home/hzh/anaconda3/envs/vjepa2-312/bin/python -m pytest -q \
+CUDA_VISIBLE_DEVICES= python -m pytest -q \
   tests/test_residual_predictor.py tests/test_dino_world.py \
   tests/test_v31_training.py tests/test_training.py tests/test_interfaces.py
 ```
 
-2026-12-10 在 Delta 独立源码目录 `/home/hzh/code/event/m1-ablations-20261210-NOZvK8/residual` 验证：
+2026-12-10 在独立的 `residual` 源码目录完成验证。
 
 - 全套测试 **232 passed**，包含新增残差测试与原有训练、恢复、评测功能。
 - RTX 4090 GPU 3、BF16、batch 1、2 workers、activation checkpointing 开启，真实 DSEC 上完成 3 个 optimizer steps 与 2 个 validation batches，再从 `last.ckpt` 恢复到第 4 步并验证。
 - predictor 与 Event 两个 optimizer 参数组均有非零更新，确认零 head 初始化没有阻断后续 Event 学习；冻结 DINO 权重与官方初始化逐项一致。保存及恢复后的配置、architecture 保持 `output_mode=residual`、beta=0.1、align_weight=0。
 - 配置解析确认相对 M1 beta=0.1 只有 `model.predictor.output_mode` 和 `output_dir` 改变，val/test 均引用本实验的 `best.ckpt`。
 
-日志与验证脚本在隔离源码目录的父目录；训练、checkpoint 和 `validation.json` 在 `/data3/hzh/outputs/m1_ablations_validation_20261210_NOZvK8/residual/`。这些是短程功能检查，不是正式实验结果；正式训练与检测 AP 尚未运行。本地主机仅编辑和静态检查。
+日志与验证脚本在隔离源码目录的父目录；训练、checkpoint 和 `validation.json` 在 `$Work/outputs/m1_ablations_validation_20261210_NOZvK8/residual/`。这些是短程功能检查，不是正式实验结果；正式训练与检测 AP 尚未运行。
