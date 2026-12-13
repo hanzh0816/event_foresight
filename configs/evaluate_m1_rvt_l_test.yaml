@@ -1,0 +1,4 @@
+extends: evaluate_m1_rvt_l.yaml
+evaluation:
+  split: test
+  output: $Work/outputs/v31_m1_rvt_l_test.json

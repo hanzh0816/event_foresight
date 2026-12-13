@@ -12,6 +12,7 @@ import torch
 from torch import nn
 
 from foresight.models.checkpoints import load_predictor, TRAINING_FORMAT
+from foresight.models.rvt import RVTEventEncoder
 from foresight.config import ROOT, load_config
 from foresight.evaluation.runner import read_sample_ids
 
@@ -97,6 +98,38 @@ def test_event_config_rejects_voxel_or_spatial_contract_mismatch(tmp_path, overr
     path.write_text(json.dumps(config))
     with pytest.raises(ValueError, match=message):
         load_config(path)
+
+
+@pytest.mark.parametrize("size,depths,params", [
+    ("m", [1, 1, 1, 1], 32_926_656),
+    ("l", [1, 1, 2, 2], 50_655_936),
+])
+def test_m1_rvt_scale_configs(runtime_root, size, depths, params):
+    train = load_config(f"configs/event_no_align_rvt_{size}_8gpu.yaml")
+    base = load_config("configs/event_no_align_beta01.yaml")
+    run = runtime_root / "outputs" / f"v31_m1_rvt_{size}"
+    assert Path(train["output_dir"]) == run
+    assert train["model"]["predictor"] == base["model"]["predictor"]
+    assert train["optimization"] == dict(base["optimization"], accumulation_steps=2)
+    assert 8 * train["data"]["batch_size"] * train["optimization"]["accumulation_steps"] == 64
+
+    event = train["model"]["event"].copy()
+    assert event.pop("enabled")
+    assert event["num_blocks"] == depths
+    with torch.device("meta"):
+        encoder = RVTEventEncoder(**event)
+    assert encoder.output_grid == (32, 64)
+    assert encoder.architecture["heads"] == (4, 8, 16, 32)
+    assert sum(p.numel() for p in encoder.parameters()) == params
+
+    for split, suffix in (("val", ""), ("test", "_test")):
+        config = load_config(f"configs/evaluate_m1_rvt_{size}{suffix}.yaml")
+        reference = load_config(f"configs/evaluate_m1_beta01{suffix}.yaml")
+        assert config["model"] == dict(
+            train["model"], predictor_checkpoint=str(run / "checkpoints/best.ckpt"),
+            detector_checkpoint=reference["model"]["detector_checkpoint"],
+        )
+        assert config["evaluation"] == dict(reference["evaluation"], output=f"{run}_{split}.json")
 
 
 def test_manifest_preserves_order_and_rejects_duplicates(tmp_path):

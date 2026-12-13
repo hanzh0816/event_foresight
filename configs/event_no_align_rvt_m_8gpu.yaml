@@ -1,0 +1,13 @@
+# M1 beta=0.1, RVT-M. Effective batch = 8 GPUs x 4 samples x 2 steps = 64.
+extends: event_no_align_beta01.yaml
+output_dir: $Work/outputs/v31_m1_rvt_m
+data:
+  batch_size: 4
+model:
+  event:
+    channels: [96, 192, 384, 768]
+    heads: [4, 8, 16, 32]
+    fpn_channels: 512
+    num_blocks: [1, 1, 1, 1]
+optimization:
+  accumulation_steps: 2

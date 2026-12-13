@@ -1,0 +1,7 @@
+extends: event_no_align_rvt_l_8gpu.yaml
+model:
+  predictor_checkpoint: $Work/outputs/v31_m1_rvt_l/checkpoints/best.ckpt
+  detector_checkpoint: $Work/outputs/v31_detector/checkpoints/best.ckpt
+evaluation:
+  split: val
+  output: $Work/outputs/v31_m1_rvt_l_val.json

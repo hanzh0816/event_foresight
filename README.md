@@ -74,6 +74,33 @@ CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate \
 
 评测输出 COCO AP/AR、类别 AP、分区域 latent 指标、样本清单及预测框。AP 使用 0 到 1 的数值，框坐标对应原图 `640×480`。多步 rollout、高动态子集和独立图片推理的用法见 [评测与推理](docs/v31.md#评测与推理)。
 
+### M1 beta=0.1 的 Event 编码器尺寸
+
+本项目沿用原有的 RVT-S 名称，将加宽版称为 RVT-M，在此基础上加深第 3、4 阶段的版本称为 RVT-L。参数量包含 RVT、FPN 和 768 维投影。三档都输出 `32×64×768` 的 Event 特征。
+
+| 尺寸 | 四级通道 | 每级 Block-SA / Grid-SA 的组数 | FPN 通道 | Event 参数量 | 训练配置 |
+|---|---|---|---:|---:|---|
+| RVT-S | 48/96/192/384 | 1/1/1/1 | 256 | 8.37 M | [原版](configs/event_no_align_beta01.yaml) |
+| RVT-M | 96/192/384/768 | 1/1/1/1 | 512 | 32.93 M | [8 卡](configs/event_no_align_rvt_m_8gpu.yaml) |
+| RVT-L | 96/192/384/768 | 1/1/2/2 | 512 | 50.66 M | [8 卡](configs/event_no_align_rvt_l_8gpu.yaml) |
+
+M 和 L 均从头训练 40 epochs，继承 M1 的 `smooth_l1_beta=0.1`、`align_weight=0` 和 8 层 predictor。两份新配置按 **8 卡 × 每卡 4 个样本 × 累积 2 步 = 64** 设置。训练自动使用全部可见 GPU，改用 4 卡时将 `optimization.accumulation_steps` 改为 4 即可保持总 batch 64。
+
+设置好 `Work` 后，选 `m` 或 `l` 运行。训练按 `val_feature_loss` 选择各自的 `best.ckpt`。独立评测共用冻结的 `v31_detector`，使用完整 val/test、原始匹配事件和单步预测。
+
+```bash
+size=m  # RVT-L 使用 size=l
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m foresight.train \
+  --config "configs/event_no_align_rvt_${size}_8gpu.yaml"
+
+CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate \
+  --config "configs/evaluate_m1_rvt_${size}.yaml"
+CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate \
+  --config "configs/evaluate_m1_rvt_${size}_test.yaml"
+```
+
+训练目录为 `$Work/outputs/v31_m1_rvt_${size}/`，评测结果分别写入同级的 `v31_m1_rvt_${size}_val.json` 和 `v31_m1_rvt_${size}_test.json`。
+
 ## 文件入口
 
 - [模型与服务器交接说明](docs/v31.md)：结构、配置、因果边界、恢复与待验证项目；模块位置见[代码结构](docs/v31.md#代码结构与来源)。

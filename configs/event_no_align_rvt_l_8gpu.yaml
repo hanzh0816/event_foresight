@@ -1,0 +1,6 @@
+# RVT-L keeps RVT-M's widths and effective batch of 64, deepening S3 and S4.
+extends: event_no_align_rvt_m_8gpu.yaml
+output_dir: $Work/outputs/v31_m1_rvt_l
+model:
+  event:
+    num_blocks: [1, 1, 2, 2]
