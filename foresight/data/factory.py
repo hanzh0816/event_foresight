@@ -4,7 +4,7 @@ from .rgb import RGBDataset
 from ..timing import validate_dsec_timing
 
 
-def dataset_from_config(config, split, future_rgb=False, *, target_only=False, **overrides):
+def _dataset_options(config, split, future_rgb, target_only=False):
     validate_dsec_timing(config)
     data = config["data"]
     event = config.get("model", {}).get("event", {})
@@ -30,5 +30,10 @@ def dataset_from_config(config, split, future_rgb=False, *, target_only=False, *
             event_window_us=data.get("event_window_us", 50000),
             event_activity_threshold=data.get("event_activity_threshold", 1),
         )
+    return cls, kwargs
+
+
+def dataset_from_config(config, split, future_rgb=False, *, target_only=False, **overrides):
+    cls, kwargs = _dataset_options(config, split, future_rgb, target_only)
     kwargs.update(overrides)
     return cls(**kwargs)

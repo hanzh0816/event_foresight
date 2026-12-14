@@ -17,12 +17,12 @@ class ForecastDetector(nn.Module):
         self.forecaster, self.detector = forecaster, detector
         self.timing = timing
 
-    def features(self, history_rgb, history_events=None, *, horizon_steps=1, event_off=False, persistence=False):
+    def _encode_history(self, history_rgb):
         b, t = history_rgb.shape[:2]
-        history = self.forecaster.encode_latents(history_rgb.flatten(0, 1)).reshape(
+        return self.forecaster.encode_latents(history_rgb.flatten(0, 1)).reshape(
             b, t, -1, self.forecaster.feature_dim)
-        if persistence:
-            return history[:, -1]
+
+    def _forecast_kwargs(self, history_events, horizon_steps, *, event_off=False):
         kwargs = self.timing.forecast_kwargs(horizon_steps)
         if getattr(self.forecaster, "event_encoder", None) is not None:
             if history_events is None and not event_off:
@@ -31,6 +31,19 @@ class ForecastDetector(nn.Module):
                           event_grid_size=self.forecaster.event_encoder.output_grid, event_off=event_off)
         elif history_events is not None:
             raise ValueError("RGB baseline cannot consume events")
+        return kwargs
+
+    def rollout_features(self, history_rgb, history_events=None, *, horizon_steps=4):
+        """Return [B,H,N,D] predictions from a single encoding of the observed history."""
+        history = self._encode_history(history_rgb)
+        kwargs = self._forecast_kwargs(history_events, horizon_steps)
+        return self.forecaster.predictor.rollout(history, **kwargs)
+
+    def features(self, history_rgb, history_events=None, *, horizon_steps=1, event_off=False, persistence=False):
+        history = self._encode_history(history_rgb)
+        if persistence:
+            return history[:, -1]
+        kwargs = self._forecast_kwargs(history_events, horizon_steps, event_off=event_off)
         if horizon_steps == 1:
             return self.forecaster.predictor(history, **kwargs)
         return self.forecaster.predictor.rollout(history, **kwargs)[:, -1]

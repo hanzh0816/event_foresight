@@ -24,25 +24,34 @@ def mismatched_donors(dataset, recipients):
     return result
 
 
-def motion_subset(dataset, kind, fraction=0.2):
-    """Rank image-plane displacement/velocity change using only the last three observed frames."""
-    if kind not in ("high_motion", "nonuniform") or not 0 < fraction <= 1:
-        raise ValueError("Invalid subset or top fraction")
-    scores = []
-    for name, end in dataset.windows:
+def motion_scores(dataset, limit=None):
+    """Both scores in px/s, using only the last three observed frames."""
+    scores = {}
+    for name, end in dataset.windows[:limit]:
         reader = dataset._reader(name)
         tracks = [reader.read_tracks(i) for i in (end-2, end-1, end)]
         maps = [{int(row["track_id"]): np.array([row["x"]+row["w"]/2, row["y"]+row["h"]/2], dtype=float)
                  for row in frame} for frame in tracks]
         common = maps[0].keys() & maps[1].keys() & maps[2].keys()
         times = dataset.timestamps[name][end-2:end+1].astype(np.float64) / 1e6
-        values = []
+        speed = change = 0.0
         for track in common:
             first = (maps[1][track]-maps[0][track])/(times[1]-times[0])
             second = (maps[2][track]-maps[1][track])/(times[2]-times[1])
-            values.append(float(np.linalg.norm(second if kind == "high_motion" else second-first)))
-        scores.append((max(values) if values else 0.0, f"{name}:{end}"))
-    ranked = sorted(scores, key=lambda item: (-item[0], item[1]))
+            speed = max(speed, float(np.linalg.norm(second)))
+            change = max(change, float(np.linalg.norm(second - first)))
+        scores[f"{name}:{end}"] = dict(high_motion=speed, nonuniform=change, tracks=len(common))
+    return scores
+
+
+def rank_motion(scores, kind, fraction):
+    ranked = sorted(scores, key=lambda sid: (-scores[sid][kind], sid))
     count = max(1, math.ceil(len(ranked)*fraction))
-    selected = {sample_id for _, sample_id in ranked[:count]}
-    return [sample_id for sample_id in dataset.sample_ids if sample_id in selected]
+    selected = set(ranked[:count])
+    return [sid for sid in scores if sid in selected]
+
+
+def motion_subset(dataset, kind, fraction=0.2):
+    if kind not in ("high_motion", "nonuniform") or not 0 < fraction <= 1:
+        raise ValueError("Invalid subset or top fraction")
+    return rank_motion(motion_scores(dataset), kind, fraction)

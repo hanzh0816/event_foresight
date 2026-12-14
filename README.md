@@ -27,6 +27,13 @@ curl -fL --retry 3 -C - \
 
 ## 训练与评测
 
+已有权重的 [DSEC 四步 rollout 评测](docs/rollout-evaluation.md) 使用独立的多目标数据集，支持 B1、M1、局部对应、RVT-M/L、SSL 和 SSL＋aux，另用 `future_reference` 对每个真实目标帧直接做 DINOv2 检测。每次指定一个方法和一份权重，默认依次评测 val、test，统计 +50、+100、+150、+200 ms 在共同起点全集及两个运动子集上的检测和特征指标。完成后直接交付一份 `dashboard-import.json`。
+
+```bash
+python -m foresight.evaluate_rollout --model m1_beta01 \
+  --ckpt "$Work/outputs/v31_m1_beta01/checkpoints/best.ckpt"
+```
+
 在仓库目录运行。完整 Event-RGB 模型 M2 直接启动：
 
 ```bash

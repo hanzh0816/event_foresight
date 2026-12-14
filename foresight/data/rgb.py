@@ -32,6 +32,13 @@ def preprocess_rgb(image, image_size=(448, 896)):
     return (tensor - mean) / std
 
 
+def _target_tensors(target):
+    xyxy = torch.from_numpy(target.boxes.copy()) / torch.tensor([WIDTH, HEIGHT, WIDTH, HEIGHT])
+    x0, y0, x1, y1 = xyxy.unbind(-1)
+    boxes = torch.stack(((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0), dim=-1)
+    return {"boxes": boxes, "labels": torch.from_numpy(target.class_ids.copy())}
+
+
 class RGBDataset:
     """Inventory uses 40 frames; the model receives the final four by default.
 
@@ -110,8 +117,9 @@ class RGBDataset:
         directory = "test" if self.split == "test" else "train"
         return RGBSequenceReader(self.root / directory / sequence)
 
-    def _build_windows(self):
-        windows = []
+    def _valid_windows(self, horizons):
+        """Yield observation cutoffs and valid target steps in one scan per sequence."""
+        first_step = min(horizons)
         for name in self.sequences:
             with self.reader(name) as reader:
                 times = reader.timestamps.copy()
@@ -120,12 +128,14 @@ class RGBDataset:
                 prefix = np.concatenate(([0], np.cumsum(invalid)))
                 labeled = {int(i) for i in np.flatnonzero(reader.label_ends > reader.label_starts)
                            if len(reader.read_target(int(i)).boxes)}
-                for end in range(self.history_frames - 1, len(times) - self.prediction_frames, self.stride):
+                for end in range(self.history_frames - 1, len(times) - first_step, self.stride):
                     start = end - self.history_frames + 1
-                    target_index = end + self.prediction_frames
-                    if target_index in labeled and prefix[target_index] == prefix[start]:
-                        windows.append((name, end))
-        return windows
+                    valid = [h for h in horizons if end + h in labeled and prefix[end + h] == prefix[start]]
+                    if valid:
+                        yield (name, end), valid
+
+    def _build_windows(self):
+        return [window for window, _ in self._valid_windows((self.prediction_frames,))]
 
     def _reader(self, sequence):
         if sequence not in self._readers:
@@ -138,24 +148,26 @@ class RGBDataset:
     def _image(self, reader, index):
         return preprocess_rgb(reader.read_image(index).image, self.image_size)
 
-    def __getitem__(self, index):
+    def _history(self, index):
         name, end = self.windows[index]
-        start, target_index = end - self.context_frames + 1, end + self.prediction_frames
+        start = end - self.context_frames + 1
         reader = self._reader(name)
-        target = reader.read_target(target_index)
-        xyxy = torch.from_numpy(target.boxes.copy()) / torch.tensor([WIDTH, HEIGHT, WIDTH, HEIGHT])
-        x0, y0, x1, y1 = xyxy.unbind(-1)
-        boxes = torch.stack(((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0), dim=-1)
         sample = {
-            "target": {"boxes": boxes, "labels": torch.from_numpy(target.class_ids.copy())},
-            "meta": {"sample_id": f"{name}:{end}", "target_id": target.target_id,
-                     "target_timestamp_us": target.timestamp_us,
+            "meta": {"sample_id": f"{name}:{end}",
                      "history_timestamps_us": reader.timestamps[start:end + 1].tolist(),
                      "input_cutoff_us": int(reader.timestamps[end]),
                      "prediction_frames": self.prediction_frames},
         }
         if not self.target_only:
             sample["history_rgb"] = torch.stack([self._image(reader, i) for i in range(start, end + 1)])
+        return sample, reader, end
+
+    def __getitem__(self, index):
+        sample, reader, end = self._history(index)
+        target_index = end + self.prediction_frames
+        target = reader.read_target(target_index)
+        sample["target"] = _target_tensors(target)
+        sample["meta"].update(target_id=target.target_id, target_timestamp_us=target.timestamp_us)
         if self.future_rgb:
             sample["future_rgb_target"] = self._image(reader, target_index)
         flipped = self.horizontal_flip_prob > 0 and torch.rand(()).item() < self.horizontal_flip_prob

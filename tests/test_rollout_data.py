@@ -1,0 +1,131 @@
+"""The rollout inventory is the intersection of four single-horizon inventories."""
+
+import pickle
+
+import h5py
+import numpy as np
+import pytest
+import torch
+
+from foresight.data import RGBDataset, RGBSequenceReader
+from foresight.data.definitions import DEFAULT_SPLITS, WindowUnavailableError
+from foresight.data.rollout import collate_rollout, rollout_dataset
+from foresight.evaluation.detection import FutureDetectionEvaluator
+from foresight.evaluation.diagnostics import motion_subset
+from test_data import rgb_fixture
+from test_event_data import event_fixture
+
+
+def _config(root, event=False):
+    return {"data": {"root": root, "image_size": [28, 56], "horizontal_flip_prob": 1.0},
+            "model": {"event": {"enabled": event, "input_size": [32, 64]}}}
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("none", ["seq:39", "seq:40"]),
+    ("missing_middle", []),
+    ("invalid_first", ["seq:40"]),
+    ("future_gap", ["seq:39"]),
+    ("history_gap", []),
+])
+def test_inventory_scans_labels_once_and_matches_independent_horizons(rgb_fixture, monkeypatch, change, expected):
+    root, path, times, tracks = rgb_fixture
+    if change == "missing_middle":
+        tracks = tracks[tracks["track_id"] != 42]
+    if change == "invalid_first":
+        tracks["x"][0] = 700
+    if change.endswith("_gap"):
+        first = 44 if change == "future_gap" else 20
+        times[first:] += 1001
+        tracks["t"] = times[40:]
+        np.savetxt(path / "images/timestamps.txt", times, fmt="%d")
+    np.save(path / "object_detections/left/tracks.npy", tracks)
+    counts = {}
+    for h in range(1, 5):
+        with RGBDataset(root, prediction_frames=h) as single:
+            counts[h] = len(single)
+
+    seen = []
+    original = RGBSequenceReader.read_target
+
+    def record(self, index):
+        seen.append(index)
+        return original(self, index)
+
+    monkeypatch.setattr(RGBSequenceReader, "read_target", record)
+    with rollout_dataset(_config(root), "train") as dataset:
+        assert dataset.native_counts == counts
+        assert dataset.sample_ids == expected
+        assert len(seen) == len(tracks)
+
+
+def test_per_step_targets_are_aligned_with_the_same_observations(rgb_fixture, monkeypatch):
+    root, path, times, tracks = rgb_fixture
+    monkeypatch.setitem(DEFAULT_SPLITS, "val", ("seq",))
+    tracks["class_id"] = np.arange(5)
+    np.save(path / "object_detections/left/tracks.npy", tracks)
+    ids = ["seq:40", "seq:39"]
+    with rollout_dataset(_config(root), "val", sample_ids=ids) as dataset:
+        assert dataset.sample_ids == ids
+        assert motion_subset(dataset, "high_motion", 0.5) == ["seq:39"]
+        batch = collate_rollout([dataset[0], dataset[1]])
+        assert batch["history_rgb"].shape == batch["future_rgb_target"].shape == (2, 4, 3, 28, 56)
+        assert "history_events" not in batch
+        assert [meta["sample_id"] for meta in batch["meta"]] == ids
+        assert batch["meta"][1]["target_timestamps_us"] == times[40:44].tolist()
+        assert len(batch["targets"]) == 4
+        for h in range(1, 5):
+            assert [t["labels"].item() for t in batch["targets"][h-1]] == [h, h-1]
+            view = dataset.for_horizon(h)
+            assert view.windows is dataset.windows and view.timestamps is dataset.timestamps
+            assert view.prediction_ms == 50 * h and dataset.prediction_frames == 4
+            evaluator = FutureDetectionEvaluator(view)
+            coco, _ = evaluator.to_coco()
+            assert {image["target_id"] for image in coco["images"]} == {
+                meta["target_ids"][h-1] for meta in batch["meta"]}
+            with RGBDataset(root, split="val", image_size=(28, 56), sample_ids=ids,
+                            prediction_frames=h, future_rgb=True) as single:
+                reference = single[1]
+                torch.testing.assert_close(batch["history_rgb"][1], reference["history_rgb"])
+                torch.testing.assert_close(batch["future_rgb_target"][1, h-1], reference["future_rgb_target"])
+        with pytest.raises(ValueError):
+            dataset.for_horizon(5)
+
+
+def test_manifest_and_no_future_image_reads(rgb_fixture, monkeypatch):
+    root = rgb_fixture[0]
+    seen = []
+    original = RGBSequenceReader.read_image
+
+    def record(self, index):
+        seen.append(index)
+        return original(self, index)
+
+    monkeypatch.setattr(RGBSequenceReader, "read_image", record)
+    with rollout_dataset(_config(root), "train", sample_ids=["seq:39"], future_rgb=False) as dataset:
+        assert dataset.native_counts == {1: 5, 2: 4, 3: 3, 4: 2}
+        assert dataset.full_inventory_size == 2 and len(dataset) == 1
+        batch = collate_rollout([dataset[0]])
+        assert seen == [36, 37, 38, 39]
+        assert not batch["meta"][0]["horizontal_flipped"]
+        assert "future_rgb_target" not in batch
+    with pytest.raises(ValueError, match="not in the selected inventory"):
+        rollout_dataset(_config(root), "train", sample_ids=["seq:41"])
+
+
+def test_events_end_at_observation_cutoff_and_reopen_after_pickle(event_fixture):
+    root, path, times = event_fixture
+    config = _config(root, event=True)
+    with rollout_dataset(config, "train") as dataset:
+        sample = dataset[0]
+        assert sample["meta"]["event_end_us"] == times[36:40].tolist()
+        assert sample["meta"]["target_timestamps_us"] == times[40:44].tolist()
+        assert not sample["meta"]["horizontal_flipped"]
+        batch = collate_rollout([sample])
+        assert batch["history_events"].shape == (1, 4, 20, 32, 64)
+        with pickle.loads(pickle.dumps(dataset)) as worker:
+            torch.testing.assert_close(worker[0]["history_events"], sample["history_events"])
+    with h5py.File(path / "events/left/events.h5", "r+") as handle:
+        handle["t_offset"][()] = int(times[39])
+    with pytest.raises(WindowUnavailableError, match="RGB inventory is unchanged"):
+        rollout_dataset(config, "train")

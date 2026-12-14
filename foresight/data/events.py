@@ -5,7 +5,6 @@ import torch
 from torch.nn import functional as F
 
 from .definitions import HEIGHT, WIDTH, MissingDataError, WindowUnavailableError, require_int
-from .event_reader import EventStream, H5HandleCache
 from .rgb import RGBDataset, _size, preprocess_rgb
 
 
@@ -87,6 +86,8 @@ class EventRGBDataset(RGBDataset):
 
     def __init__(self, *args, event_bins=10, event_size=(512, 1024),
                  event_window_us=50000, event_activity_threshold=1, **kwargs):
+        from .event_reader import H5HandleCache
+
         require_int(event_bins, "event_bins", 1)
         if event_bins not in (5, 10):
             raise ValueError("v3.1 supports 10 event bins or the 5-bin ablation")
@@ -106,6 +107,8 @@ class EventRGBDataset(RGBDataset):
         if sequence not in self.sequences:
             raise ValueError(f"Sequence is outside the selected inventory: {sequence}")
         if sequence not in self._event_streams:
+            from .event_reader import EventStream
+
             directory = "test" if self.split == "test" else "train"
             path = self.root / directory / sequence / "events/left/events.h5"
             if not path.is_file():
