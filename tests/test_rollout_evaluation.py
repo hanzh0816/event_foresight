@@ -5,54 +5,63 @@ import json
 import pytest
 import torch
 
+from foresight.config import resolve_config_path
 from foresight.data.rollout import rollout_dataset
-from foresight.evaluate_rollout import main, model_config
+from foresight.evaluate_rollout import main
 from foresight.evaluation.rollout import _region_rows, inventory, predict, score_cached
+from foresight.export_rollout import main as export
 from scripts.summarize_rollout import rows
 from test_data import rgb_fixture
 
 
-def test_registry_selects_the_inference_architecture_and_joint_weights(tmp_path, monkeypatch):
-    monkeypatch.setenv("Work", str(tmp_path))
-    registry = "configs/rollout_models.yaml"
-    configs = {name: model_config(name, registry, predictor_checkpoint=(
-        None if name == "future_reference" else f"{name}.ckpt"))[0]["model"] for name in
-               ("b1", "m1", "m1_beta01", "rvt_m", "rvt_l", "ssl", "ssl_aux", "local_corr", "future_reference")}
-    assert len({m["detector_checkpoint"] for m in configs.values()}) == 1
-    assert len({m["predictor_checkpoint"] for m in configs.values()}) == len(configs)
-    assert not configs["b1"]["event"]["enabled"]
-    assert configs["future_reference"]["predictor_checkpoint"] is None
-    for name in ("ssl", "ssl_aux", "local_corr"):
-        assert configs[name]["event"] == configs["m1_beta01"]["event"]
-        assert "event_decoder" not in configs[name]
-        assert "pretrain" not in configs[name]["predictor_checkpoint"]
-    assert configs["rvt_m"]["event"]["num_blocks"] == [1] * 4
-    assert configs["rvt_l"]["event"]["num_blocks"] == [1, 1, 2, 2]
-    config, name, filename = model_config("ssl", registry, predictor_checkpoint="other.ckpt",
-                                          config_path="configs/evaluate_m1_beta01.yaml")
-    assert config["model"]["predictor_checkpoint"] == str(tmp_path / "other.ckpt")
-    assert filename == "evaluate_m1_beta01.yaml" and name == "261205-v3.1-M1-event_ssl_finetune"
-    with pytest.raises(ValueError, match="--ckpt"):
-        model_config("m1", registry)
-    with pytest.raises(ValueError, match="omit --ckpt"):
-        model_config("future_reference", registry, predictor_checkpoint="wrong.ckpt")
-    with pytest.raises(ValueError, match="Unknown rollout"):
-        model_config("b0", registry)
+@pytest.mark.parametrize("args", [
+    ["--config", "configs/evaluate_rgb.yaml"],
+    ["--ckpt", "best.ckpt"],
+    ["--upper-bound", "--ckpt", "best.ckpt"],
+    ["--upper-bound", "--model", "b1"],
+    ["--upper-bound", "--experiment-name", "example"],
+])
+def test_evaluation_rejects_invalid_arguments(args):
     with pytest.raises(SystemExit):
-        main(["--model", "b1", "--ckpt", "b1.ckpt", "--output-dir", str(tmp_path)])
+        main(args)
 
 
-@pytest.mark.parametrize("model,split", [("m1_beta01", "both"), ("future_reference", "val")])
-def test_one_method_exports_all_groups_once(tmp_path, monkeypatch, model, split):
+def test_evaluation_selects_architecture_from_any_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("Work", str(tmp_path))
+    models = []
+    monkeypatch.setattr("foresight.evaluate_rollout.evaluate_rollout",
+                        lambda config, *args, **kwargs: models.append(config["model"]))
+    for variant in ("rgb", "m1", "m1_beta01", "m1_rvt_m", "m1_rvt_l"):
+        main(["--config", f"configs/evaluate_{variant}.yaml", "--ckpt", "actual.ckpt"])
+    assert len({m["detector_checkpoint"] for m in models}) == 1
+    assert all(m["predictor_checkpoint"] == str(tmp_path / "actual.ckpt") for m in models)
+    assert not models[0]["event"]["enabled"]
+    assert models[1]["event"] == models[2]["event"]
+    assert models[3]["event"]["num_blocks"] == [1] * 4
+    assert models[4]["event"]["num_blocks"] == [1, 1, 2, 2]
+
+    custom = tmp_path / "new_method.yaml"
+    custom.write_text("extends: " + str(resolve_config_path("configs/evaluate_m1.yaml")) + "\n")
+    main(["--config", str(custom), "--ckpt", "new.ckpt", "--detector-checkpoint", "det.ckpt"])
+    assert models[-1]["predictor_checkpoint"] == str(tmp_path / "new.ckpt")
+    assert models[-1]["detector_checkpoint"] == str(tmp_path / "det.ckpt")
+    main(["--upper-bound"])
+    assert models[-1]["predictor_checkpoint"] is None
+
+
+@pytest.mark.parametrize("upper,split", [(False, "both"), (True, "val")])
+def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, split):
     from contextlib import nullcontext
     from types import SimpleNamespace
     from foresight.evaluation import rollout
 
     monkeypatch.setenv("Work", str(tmp_path))
     loads = []
-    args = ["--model", model, "--workers", "0", "--max-samples", "2"]
-    if model != "future_reference":
-        args += ["--ckpt", "best.ckpt"]
+    args = ["--workers", "0", "--max-samples", "2"]
+    if upper:
+        args += ["--upper-bound"]
+    else:
+        args += ["--config", "configs/evaluate_m1_beta01.yaml", "--ckpt", "best.ckpt"]
     if split != "both":
         args += ["--split", split]
     monkeypatch.setattr(rollout, "setup_cuda", lambda config: "cpu")
@@ -78,25 +87,51 @@ def test_one_method_exports_all_groups_once(tmp_path, monkeypatch, model, split)
                 for key, ids in groups.items()}
 
     monkeypatch.setattr(rollout, "score_cached", score)
-    main(args)
-    assert loads == [model == "future_reference"]
-    root = tmp_path / "outputs" / "rollout" / model / split / "smoke-2"
-    text = (root / "dashboard-import.json").read_text()
+    root = main(args)
+    assert loads == [upper]
+    assert root.name.startswith("smoke-2-")
+    destination = root / "dashboard-import.json"
+    assert not destination.exists()
+    with pytest.raises(SystemExit):
+        main([*args, "--output-dir", str(root)])
+    export_args = ["--input-dir", str(root), "--experiment-name"]
+    with pytest.raises(SystemExit):
+        export([*export_args, "  "])
+    export([*export_args, "任意实验"])
+    text = destination.read_text()
     assert str(tmp_path) not in text
-    rows = json.loads(text)["results"]
+    assert json.loads(text)["experiment_name"] == "任意实验"
+    results = json.loads(text)["results"]
     splits = ["val", "test"] if split == "both" else [split]
-    assert len(rows) == 12 * len(splits)
+    assert len(results) == 12 * len(splits)
     for name in splits:
         raw = json.loads(((root / name if split == "both" else root) / "metrics.json").read_text())
-        for e in [r for r in rows if r["split"] == name]:
+        assert "model" not in raw and "experiment_name" not in raw
+        assert raw["config_name"] == ("evaluate_rgb.yaml" if upper else "evaluate_m1_beta01.yaml")
+        for e in [r for r in results if r["split"] == name]:
             r = e["rollout"]
             original = raw["horizons"][str(r["horizonMs"] // 50)][r["subset"]]
             assert e["task"] == "rollout" and e["metrics"] == original["metrics"]
+            assert e["config_name"] == raw["config_name"]
+            assert e["checkpoint"] == (None if upper else "best.ckpt")
             assert r["perClass"] == original["per_class"]
             assert r["maxSamples"] == 2
-            assert (r["predictorSha256"] is None) == (model == "future_reference")
-    with pytest.raises(SystemExit):
-        main(args)
+            assert (r["predictorSha256"] is None) == upper
+
+    renamed = export([*export_args, "另一个名称"])
+    assert renamed == {"experiment_name": "另一个名称", "results": results}
+    assert loads == [upper]
+    if split == "both":
+        test_path = root / "test" / "metrics.json"
+        raw = json.loads(test_path.read_text())
+        raw["assets"]["predictor_checkpoint"]["sha256"] = "b" * 64
+        test_path.write_text(json.dumps(raw))
+        with pytest.raises(SystemExit):
+            export([*export_args, "mixed"])
+        test_path.unlink()
+        with pytest.raises(SystemExit):
+            export([*export_args, "incomplete"])
+        assert json.loads(destination.read_text()) == renamed
 
 
 def test_reference_detects_each_true_target_without_a_predictor(tmp_path):
@@ -169,9 +204,12 @@ def test_comparison_checks_inventory_and_detector_before_export(tmp_path):
                                                metrics={"AP": .3, "AR100": .4, "APs": None, "all_l1": .2})}})
     a, b = tmp_path / "a.json", tmp_path / "b.json"
     a.write_text(json.dumps(source))
-    source["model"] = "ssl"
+    source.pop("model")
+    source["config_name"] = "new.yaml"
+    source["assets"]["predictor_checkpoint"] = {"sha256": "b" * 64}
     b.write_text(json.dumps(source))
     first, second = rows([a, b])
+    assert first["model"] == "m1" and second["model"] == "new.yaml@" + "b" * 12
     assert first["horizon_ms"] == 200 and second["AP"] == 30 and second["AR100"] == 40
     assert first["APs"] is None and first["all_l1"] == .2
     for field in (source["inventory"], source["assets"]["detector_checkpoint"]):

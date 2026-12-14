@@ -12,7 +12,11 @@ def rows(paths):
     seen = set()
     for path in paths:
         run = json.loads(path.read_text())
-        split, model = run["split"], run["model"]
+        split = run["split"]
+        model = run.get("model")  # Legacy metrics included a registry key.
+        if not model:
+            predictor = run["assets"].get("predictor_checkpoint")
+            model = f"{run['config_name']}@{predictor['sha256'][:12]}" if predictor else run["mode"]
         if (model, split) in seen:
             raise ValueError(f"Duplicate result for {model} {split}")
         seen.add((model, split))

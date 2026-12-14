@@ -4,7 +4,6 @@ from collections import Counter
 from contextlib import ExitStack
 import hashlib
 import json
-import math
 from pathlib import Path
 
 import numpy as np
@@ -122,42 +121,10 @@ def _asset(path):
         return dict(path=str(path), sha256=hashlib.file_digest(handle, "sha256").hexdigest())
 
 
-def dashboard_rows(summary, config_name):
-    """Match the dashboard's rollout import fields without exporting server paths."""
-    assets = summary["assets"]
-    predictor = assets.get("predictor_checkpoint")
-    total = summary["horizons"]["1"]["all"]["metadata"]["num_samples"]
-    for h in HORIZONS:
-        for subset in ("all", "high_motion", "nonuniform"):
-            report = summary["horizons"][str(h)][subset]
-            meta = report["metadata"]
-            expected = total if subset == "all" else math.ceil(total * summary["top_fraction"])
-            if (meta["split"] != summary["split"] or meta["subset"] != subset
-                    or meta["horizon_steps"] != h or meta["prediction_ms"] != h * 50
-                    or meta["metrics_unit"] != "0-1" or meta["num_missing_prediction_records"]
-                    or meta["num_samples"] != expected or meta["num_targets"] != expected
-                    or not expected or not meta["num_gt"] or report["metrics"]["AP"] is None):
-                raise ValueError(f"Incomplete rollout: {summary['split']} h{h} {subset}")
-            yield dict(
-                task="rollout", split=summary["split"], num_samples=expected,
-                config_name=config_name, checkpoint=Path(predictor["path"]).name if predictor else None,
-                metrics=report["metrics"],
-                rollout=dict(
-                    horizonMs=h * 50, subset=subset, mode=summary["mode"],
-                    topFraction=summary["top_fraction"], maxSamples=summary["max_samples"],
-                    precision=summary["precision"], numGT=meta["num_gt"], perClass=report["per_class"],
-                    inventorySha256=summary["inventory"]["sha256"],
-                    encoderSha256=assets["encoder_checkpoint"]["sha256"],
-                    detectorSha256=assets["detector_checkpoint"]["sha256"],
-                    predictorSha256=predictor["sha256"] if predictor else None,
-                ),
-            )
-
-
-def evaluate_rollout(config, model_name, splits, output, *, experiment_name, config_name,
+def evaluate_rollout(config, splits, output, *, config_name, reference=False,
                      max_samples=None, top_fraction=0.2):
     """Load one model once for the requested splits and keep their scores separate."""
-    reference = model_name == "future_reference"
+    mode = "future_reference" if reference else "autoregressive"
     options = config["evaluation"]
     device = setup_cuda(config)
     model = load_pipeline(config, persistence=reference).to(device)
@@ -165,7 +132,6 @@ def evaluate_rollout(config, model_name, splits, output, *, experiment_name, con
               ("encoder_checkpoint", "detector_checkpoint", "predictor_checkpoint") if config["model"].get(key)}
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
-    results = []
     for split in splits:
         folder = output / split if len(splits) > 1 else output
         if folder != output:
@@ -178,17 +144,15 @@ def evaluate_rollout(config, model_name, splits, output, *, experiment_name, con
                                 num_workers=config["data"]["num_workers"], pin_memory=True, collate_fn=collate_rollout)
             manifest_path = folder / "inventory.json"
             manifest_path.write_text(json.dumps(manifest, allow_nan=False, separators=(",", ":")) + "\n")
-            print(f"{model_name} {split}: {len(samples)}/{dataset.full_inventory_size} common windows", flush=True)
+            print(f"{mode} {split}: {len(samples)}/{dataset.full_inventory_size} common windows", flush=True)
             with inference_context(config):
                 predict(model, loader, device, folder, reference=reference)
-            summary = dict(model=model_name, experiment_name=experiment_name, split=split, assets=assets,
-                           inventory=_asset(manifest_path), mode="future_reference" if reference else "autoregressive",
+            summary = dict(config_name=config_name, split=split, assets=assets,
+                           inventory=_asset(manifest_path), mode=mode,
                            precision=config["runtime"]["precision"], batch_size=options["batch_size"],
                            top_fraction=top_fraction, max_samples=max_samples, horizons={})
             for h in HORIZONS:
                 reports = score_cached(dataset, h, groups, folder / f"h{h}_predictions.json")
                 summary["horizons"][str(h)] = reports
                 print(f"+{h*50} ms AP (0-1)", {k: v["metrics"]["AP"] for k, v in reports.items()}, flush=True)
-            results.extend(dashboard_rows(summary, config_name))
             (folder / "metrics.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
-    return results
