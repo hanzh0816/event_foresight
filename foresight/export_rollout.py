@@ -10,6 +10,8 @@ from .config import resolve_path
 
 def dashboard_rows(summary):
     """Match the dashboard's rollout import fields without exporting server paths."""
+    if summary["mode"] == "direct":
+        raise ValueError("The dashboard does not support direct predictions. Use scripts/summarize_rollout.py for CSV.")
     assets = summary["assets"]
     predictor = assets.get("predictor_checkpoint")
     expected_mode = "autoregressive" if predictor else "future_reference"

@@ -89,6 +89,12 @@ class ForecastTiming:
         """Times for parallel next-frame targets; callers must not mutate them."""
         return self._sequence.copy()
 
+    def direct_kwargs(self, horizon_steps=4):
+        """Independent future queries share the last real observation, including Event."""
+        times = self.forecast_kwargs(horizon_steps)
+        times["observation_times"] = self.context_times[-1:].expand_as(times["query_times"])
+        return times
+
     def forecast_kwargs(self, horizon_steps=1):
         """Times for future frames, cached once per requested horizon."""
         if type(horizon_steps) is not int or horizon_steps < 1:

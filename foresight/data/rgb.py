@@ -170,14 +170,21 @@ class RGBDataset:
         sample["meta"].update(target_id=target.target_id, target_timestamp_us=target.timestamp_us)
         if self.future_rgb:
             sample["future_rgb_target"] = self._image(reader, target_index)
+        return self._maybe_flip(sample)
+
+    def _maybe_flip(self, sample):
+        """Use a single flip decision for all RGB frames, boxes and observed Events."""
         flipped = self.horizontal_flip_prob > 0 and torch.rand(()).item() < self.horizontal_flip_prob
-        sample["meta"]["horizontal_flipped"] = bool(flipped)
+        sample["meta"]["horizontal_flipped"] = flipped
         if flipped:
-            if "history_rgb" in sample:
-                sample["history_rgb"] = sample["history_rgb"].flip(-1)
-            sample["target"]["boxes"][:, 0] = 1 - sample["target"]["boxes"][:, 0]
-            if self.future_rgb:
-                sample["future_rgb_target"] = sample["future_rgb_target"].flip(-1)
+            for key in ("history_rgb", "future_rgb_target"):
+                if key in sample:
+                    sample[key] = sample[key].flip(-1)
+            targets = sample["target"]
+            if isinstance(targets, dict):
+                targets = (targets,)
+            for target in targets:
+                target["boxes"][:, 0] = 1 - target["boxes"][:, 0]
         return sample
 
     def close(self):

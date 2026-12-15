@@ -70,10 +70,16 @@ class _ForecastTask(LightningModule):
     def _loader(self, split):
         from ..data import dataset_from_config, collate_rgb
         data = self.config["data"]
+        direct = self.stage == "predictor" and self.direct
+        if direct:
+            from ..data.rollout import direct_dataset, collate_rollout
         if split not in self.datasets:
-            self.datasets[split] = dataset_from_config(
-                self.config, split, future_rgb=True, prediction_frames=1,
-                target_only=self.stage == "detector")
+            if direct:
+                self.datasets[split] = direct_dataset(self.config, split)
+            else:
+                self.datasets[split] = dataset_from_config(
+                    self.config, split, future_rgb=True, prediction_frames=1,
+                    target_only=self.stage == "detector")
         dataset = self.datasets[split]
         if not len(dataset):
             raise ValueError(f"No valid DSEC {split} windows")
@@ -83,7 +89,7 @@ class _ForecastTask(LightningModule):
         workers = data.get("num_workers", 8)
         return DataLoader(
             dataset, batch_size=data["batch_size"], sampler=sampler, num_workers=workers,
-            collate_fn=collate_rgb, pin_memory=True,
+            collate_fn=collate_rollout if direct else collate_rgb, pin_memory=True,
             **({"multiprocessing_context": "spawn", "prefetch_factor": data.get("prefetch_factor", 1),
                 "persistent_workers": data.get("persistent_workers", True)} if workers else {}))
 
@@ -234,7 +240,7 @@ class _ForecastTask(LightningModule):
             raise ValueError("Resume requires the saved batch, accumulation, GPU count and training sample selection")
 
 
-def _detection_report(task, predictions):
+def _detection_report(task, predictions, *, horizon=None):
     from ..evaluation import FutureDetectionEvaluator
     gathered = [None] * task.trainer.world_size if task.global_rank == 0 else None
     if _distributed():
@@ -246,7 +252,10 @@ def _detection_report(task, predictions):
         combined = [item for items in gathered for item in items]
         if not combined:
             raise RuntimeError("No detection validation samples were evaluated")
-        evaluator = FutureDetectionEvaluator(task.datasets["val"], sample_ids=[p["sample_id"] for p in combined])
+        dataset = task.datasets["val"]
+        if horizon is not None:
+            dataset = dataset.for_horizon(horizon)
+        evaluator = FutureDetectionEvaluator(dataset, sample_ids=[p["sample_id"] for p in combined])
         evaluator.update(combined)
         report = evaluator.compute().to_dict()
     if _distributed():

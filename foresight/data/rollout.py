@@ -1,4 +1,4 @@
-"""Evaluate all four DSEC horizons from one shared observation cutoff."""
+"""Four DSEC horizons at one shared cutoff for Direct training and rollout evaluation."""
 
 from dataclasses import dataclass
 
@@ -51,23 +51,32 @@ class _RolloutRGB(RGBDataset):
         targets = [reader.read_target(end + h) for h in HORIZONS]
         sample["target"] = [_target_tensors(target) for target in targets]
         sample["meta"].update(target_ids=[target.target_id for target in targets],
-                              target_timestamps_us=[target.timestamp_us for target in targets],
-                              horizontal_flipped=False)
+                              target_timestamps_us=[target.timestamp_us for target in targets])
         if self.future_rgb:
             sample["future_rgb_target"] = torch.stack([self._image(reader, end + h) for h in HORIZONS])
-        return sample
+        return self._maybe_flip(sample)
 
 
 class _RolloutEvents(EventRGBDataset, _RolloutRGB):
     """EventRGBDataset adds observed events to the four-target RGB sample via super()."""
 
 
-def rollout_dataset(config, split, *, sample_ids=None, future_rgb=True):
-    """Disable augmentation for evaluation on every split, including train."""
+def _four_step_dataset(config, split, *, future_rgb, **overrides):
     base, kwargs = _dataset_options(config, split, future_rgb)
     cls = _RolloutEvents if base is EventRGBDataset else _RolloutRGB
-    kwargs.update(prediction_frames=HORIZONS[-1], horizontal_flip_prob=0.0, sample_ids=sample_ids)
+    kwargs.update(prediction_frames=HORIZONS[-1], **overrides)
     return cls(**kwargs)
+
+
+def direct_dataset(config, split):
+    """Use all four RGB targets, the configured split manifest and train-only flips."""
+    return _four_step_dataset(config, split, future_rgb=True)
+
+
+def rollout_dataset(config, split, *, sample_ids=None, future_rgb=True):
+    """Disable augmentation for evaluation on every split, including train."""
+    return _four_step_dataset(config, split, future_rgb=future_rgb, horizontal_flip_prob=0.0,
+                              sample_ids=sample_ids)
 
 
 def collate_rollout(samples):

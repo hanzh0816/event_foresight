@@ -2,7 +2,9 @@
 
 用历史 RGB 与事件预测 DSEC 下一时刻的 DINOv2 特征，再用共享冻结检测头评测未来目标检测。默认间隔 50 ms，四帧历史；模型由冻结 DINOv2、RVT-S 和 8 层双路 Cross-Attention 预测器组成。B1/M1/M2 可以直接开始自监督训练，无需先训练或加载检测头。
 
-M1 的 `SmoothL1(beta=0.1)` 单变量实验见 [训练与验证说明](docs/m1-beta01.md)：新增独立训练配置与使用 `best.ckpt` 的 val/test 评测配置。
+**[Direct Forecasting 训练与评测](docs/direct-forecasting.md)** 提供 RGB-only 的 B1-Direct 和 RGB＋Event 的 M1-Direct。四个独立查询共享截至同一时刻的历史，分别预测 +50、+100、+150、+200 ms。运行 `python -m foresight.train --config configs/direct_rgb.yaml` 或 `python -m foresight.train --config configs/direct_m1.yaml`。这两份配置默认加载共享检测头做验证。
+
+本分支新训练的 SmoothL1 默认 β=0.1，恢复训练沿用 checkpoint 中的配置。历史单步 M1 消融见[训练与验证说明](docs/m1-beta01.md)。
 
 实现以项目 v3.1 设计为准。架构、监督、消融与验证记录见 [docs/v31.md](docs/v31.md)。2026-11-27 的实现已完成真实 DSEC 的 batch 1/3 BF16 前向、反向与因果性检查。2026-11-28 用合成特征对比完整 K/V＋mask 与可见 K/V 前缀，8 层 M2 predictor 的前向＋反向耗时下降约 58%–60%；不含 DINO、RVT 和数据读取。其他训练效率调整仅完成静态审查；未启动训练或评测 AP。
 

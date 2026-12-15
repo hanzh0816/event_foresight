@@ -3,7 +3,7 @@
 from torch.nn import functional as F
 
 
-def event_alignment_loss(events, targets, activity, *, beta=1.0, cosine_weight=0.2):
+def event_alignment_loss(events, targets, activity, *, beta=0.1, cosine_weight=0.2):
     if events.shape != targets.shape or activity.shape != targets.shape[:-1]:
         raise ValueError("Event alignment requires matching [B,T,N,D] features and [B,T,N] activity")
     targets = targets.detach().float()

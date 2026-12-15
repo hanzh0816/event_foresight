@@ -1,0 +1,11 @@
+# B1-Direct. 8 GPUs x 2 cutoffs x 4 accumulation steps = 64 cutoffs.
+extends: predictor.yaml
+supervision: direct
+output_dir: $Work/outputs/direct_rgb
+data:
+  batch_size: 2
+model:
+  detector_checkpoint: $Work/outputs/v31_detector/checkpoints/best.ckpt
+optimization:
+  accumulation_steps: 4
+  align_weight: 0.0

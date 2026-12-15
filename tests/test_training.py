@@ -317,7 +317,7 @@ def test_teacher_forcing_supervises_every_shifted_frame(tmp_path):
         target = torch.cat((history[:, 1:], future[:, None]), dim=1)
         expected = torch.nn.functional.smooth_l1_loss(
             task.forecaster.predictor.predict_sequence(
-                history, **ForecastTiming.from_config(task.config).sequence_kwargs()), target, beta=1.0)
+                history, **ForecastTiming.from_config(task.config).sequence_kwargs()), target, beta=0.1)
     actual = task.feature_loss(batch)
     torch.testing.assert_close(actual, expected)
     assert task(batch["history_rgb"]).shape == (2, 4, 1, 2)

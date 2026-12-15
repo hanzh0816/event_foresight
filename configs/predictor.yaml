@@ -62,7 +62,7 @@ optimization:
   min_lr: 0.000001
   clip_grad: 1.0
   predictor_dropout: true
-  smooth_l1_beta: 1.0
+  smooth_l1_beta: 0.1
   align_weight: 0.0
   align_cosine_weight: 0.2
   activation_checkpointing: true

@@ -46,7 +46,7 @@ def _region_rows(predicted, truth, targets, grid):
 
 
 @torch.inference_mode()
-def predict(model, loader, device, output, *, reference=False):
+def predict(model, loader, device, output, *, reference=False, direct=False):
     """Keep four files in the existing predictions format without holding all boxes in RAM."""
     regions = {h: [] for h in HORIZONS}
     with ExitStack() as stack:
@@ -57,11 +57,12 @@ def predict(model, loader, device, output, *, reference=False):
         for batch in loader:
             if not reference:
                 events = batch.get("history_events")
-                predictions = model.rollout_features(
+                forecast = model.direct_features if direct else model.rollout_features
+                predictions = forecast(
                     batch["history_rgb"].to(device, non_blocking=True),
                     events.to(device, non_blocking=True) if events is not None else None,
                     horizon_steps=len(HORIZONS))
-            # The four target images are used only after the causal rollout.
+            # The four target images are used only after forecasting.
             for h, stream in files.items():
                 i = h - 1
                 target = model.forecaster.encode_latents(batch["future_rgb_target"][:, i].to(device, non_blocking=True))
@@ -121,10 +122,12 @@ def _asset(path):
         return dict(path=str(path), sha256=hashlib.file_digest(handle, "sha256").hexdigest())
 
 
-def evaluate_rollout(config, splits, output, *, config_name, reference=False,
+def evaluate_rollout(config, splits, output, *, config_name, reference=False, direct=False,
                      max_samples=None, top_fraction=0.2):
     """Load one model once for the requested splits and keep their scores separate."""
-    mode = "future_reference" if reference else "autoregressive"
+    if direct and reference:
+        raise ValueError("Direct prediction cannot be combined with the real-frame reference")
+    mode = "future_reference" if reference else "direct" if direct else "autoregressive"
     options = config["evaluation"]
     device = setup_cuda(config)
     model = load_pipeline(config, persistence=reference).to(device)
@@ -146,7 +149,7 @@ def evaluate_rollout(config, splits, output, *, config_name, reference=False,
             manifest_path.write_text(json.dumps(manifest, allow_nan=False, separators=(",", ":")) + "\n")
             print(f"{mode} {split}: {len(samples)}/{dataset.full_inventory_size} common windows", flush=True)
             with inference_context(config):
-                predict(model, loader, device, folder, reference=reference)
+                predict(model, loader, device, folder, reference=reference, direct=direct)
             summary = dict(config_name=config_name, split=split, assets=assets,
                            inventory=_asset(manifest_path), mode=mode,
                            precision=config["runtime"]["precision"], batch_size=options["batch_size"],

@@ -1,0 +1,15 @@
+# M1-Direct. Same supervision, schedule and detector as B1-Direct.
+extends: direct_rgb.yaml
+output_dir: $Work/outputs/direct_m1
+data:
+  event_bins: 10
+model:
+  event:
+    enabled: true
+    in_channels: 20
+    input_size: [512, 1024]
+    channels: [48, 96, 192, 384]
+    output_stride: 16
+  predictor:
+    gate_init: 0.1
+    event_layers: [1, 2, 3, 4, 5, 6, 7, 8]

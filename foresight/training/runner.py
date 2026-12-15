@@ -76,6 +76,11 @@ def resume_config(config, checkpoint, stage):
     if saved.get("foresight_format") != CHECKPOINT_FORMAT or saved.get("stage") != stage:
         raise ValueError("--resume must be a full training checkpoint from the same stage")
     restored = deepcopy(saved["config"])
+    if stage == "predictor":
+        if restored.get("supervision", "next_frame") != config.get("supervision", "next_frame"):
+            raise ValueError("Cannot resume across next_frame and direct supervision")
+        # Legacy checkpoints predating the explicit beta setting used 1.0.
+        restored["optimization"].setdefault("smooth_l1_beta", 1.0)
     restored["data"]["root"] = config["data"]["root"]
     for key in ("num_workers", "prefetch_factor", "persistent_workers"):
         if key in config["data"]:

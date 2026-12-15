@@ -38,6 +38,8 @@ def swanlab_tag(name):
         return f"monitor/lr/{name[3:]}"
     if name.startswith("val_class/"):
         return f"details/detection/classes/{name[len('val_class/'):]}"
+    if name.startswith("val_horizon/"):
+        return f"details/horizon/{name[len('val_horizon/'):]}"
     if name.startswith("train_"):
         metric = name[len("train_"):]
         suffix = ""
@@ -76,6 +78,10 @@ def validation_scalars(report):
         for name, value in metrics.items():
             if value is not None:
                 scalars[f"val_class/{label}/{name}"] = float(value)
+    for step, result in report.get("horizons", {}).items():
+        for name, value in result["metrics"].items():
+            if value is not None:
+                scalars[f"val_horizon/{50*int(step)}ms/{name}"] = float(value)
     scalars["val_samples"] = float(report["metadata"]["num_samples"])
     return scalars
 

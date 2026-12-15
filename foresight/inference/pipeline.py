@@ -22,28 +22,44 @@ class ForecastDetector(nn.Module):
         return self.forecaster.encode_latents(history_rgb.flatten(0, 1)).reshape(
             b, t, -1, self.forecaster.feature_dim)
 
-    def _forecast_kwargs(self, history_events, horizon_steps, *, event_off=False):
-        kwargs = self.timing.forecast_kwargs(horizon_steps)
+    def _event_kwargs(self, history_events, *, event_off=False):
         if getattr(self.forecaster, "event_encoder", None) is not None:
             if history_events is None and not event_off:
                 raise ValueError("Event-RGB inference requires history_events")
-            kwargs = dict(kwargs, event_context=None if event_off else self.forecaster.encode_events(history_events),
-                          event_grid_size=self.forecaster.event_encoder.output_grid, event_off=event_off)
-        elif history_events is not None:
+            return dict(event_context=None if event_off else self.forecaster.encode_events(history_events),
+                        event_grid_size=self.forecaster.event_encoder.output_grid, event_off=event_off)
+        if history_events is not None:
             raise ValueError("RGB baseline cannot consume events")
-        return kwargs
+        return {}
 
     def rollout_features(self, history_rgb, history_events=None, *, horizon_steps=4):
         """Return [B,H,N,D] predictions from a single encoding of the observed history."""
         history = self._encode_history(history_rgb)
-        kwargs = self._forecast_kwargs(history_events, horizon_steps)
-        return self.forecaster.predictor.rollout(history, **kwargs)
+        return self.forecaster.predictor.rollout(
+            history, **self.timing.forecast_kwargs(horizon_steps), **self._event_kwargs(history_events))
 
-    def features(self, history_rgb, history_events=None, *, horizon_steps=1, event_off=False, persistence=False):
+    def direct_features(self, history_rgb, history_events=None, *, horizon_steps=4, last_only=False, event_off=False):
+        """Query one fixed history for steps 1..H, or only H as [B,1,N,D]."""
+        times = self.timing.direct_kwargs(horizon_steps)
+        if last_only:
+            times = dict(times, query_times=times["query_times"][-1:],
+                         observation_times=times["observation_times"][-1:])
+        history = self._encode_history(history_rgb)
+        return self.forecaster.predictor.predict_at(
+            history, **times, **self._event_kwargs(history_events, event_off=event_off))
+
+    def features(self, history_rgb, history_events=None, *, horizon_steps=1, event_off=False, persistence=False,
+                 direct=False):
+        if direct:
+            if persistence:
+                raise ValueError("Direct prediction cannot be combined with persistence")
+            return self.direct_features(history_rgb, history_events, horizon_steps=horizon_steps,
+                                        last_only=True, event_off=event_off)[:, 0]
         history = self._encode_history(history_rgb)
         if persistence:
             return history[:, -1]
-        kwargs = self._forecast_kwargs(history_events, horizon_steps, event_off=event_off)
+        kwargs = self.timing.forecast_kwargs(horizon_steps)
+        kwargs.update(self._event_kwargs(history_events, event_off=event_off))
         if horizon_steps == 1:
             return self.forecaster.predictor(history, **kwargs)
         return self.forecaster.predictor.rollout(history, **kwargs)[:, -1]

@@ -1,4 +1,4 @@
-"""Predictor training with causal next-frame and event alignment supervision."""
+"""Predictor training with shifted next-frame or fixed-cutoff direct supervision."""
 
 from copy import deepcopy
 import math
@@ -9,16 +9,29 @@ from torch.nn import functional as F
 
 from .base import _ForecastTask, _detection_report, _distributed
 from .monitoring import log_training_losses
+from ..data.rollout import HORIZONS
 from ..timing import ForecastTiming
 
 
 class PredictorTask(_ForecastTask):
-    """Frozen encoder and causal next-frame teacher forcing across every history step."""
+    """Train absolute DINO predictions from observed RGB and optional Event features."""
 
     stage = "predictor"
 
     def __init__(self, config, *, forecaster=None):
+        supervision = config.get("supervision", "next_frame")
+        if supervision not in ("direct", "next_frame"):
+            raise ValueError("supervision must be direct or next_frame")
+        if supervision == "direct":
+            if config["data"].get("context_frames", 4) != 4:
+                raise ValueError("Direct training requires four observed frames")
+            if config["optimization"].get("align_weight", 0):
+                raise ValueError("Direct training uses only prediction loss; set align_weight to zero")
         super().__init__(config, forecaster=forecaster)
+        self.direct = supervision == "direct"
+        self.horizons = HORIZONS if self.direct else (1,)
+        if self.direct:
+            self.input_spec.update(supervision="direct", prediction_ms=[50*h for h in HORIZONS])
         self.timing = ForecastTiming.from_config(config)
         self.forecaster.requires_grad_(False)
         self.forecaster.predictor.requires_grad_(True)
@@ -35,14 +48,14 @@ class PredictorTask(_ForecastTask):
         elif config["model"].get("detector_checkpoint"):
             from ..models.checkpoints import load_shared_detector
             self.detector = load_shared_detector(config["model"]["detector_checkpoint"], self.forecaster)
-        options = config["optimization"]
+        options = self.config["optimization"]
         self.predictor_dropout = options.get("predictor_dropout", True)
-        self.smooth_l1_beta = options.get("smooth_l1_beta", 1.0)
+        self.smooth_l1_beta = options.setdefault("smooth_l1_beta", 0.1)
         if not math.isfinite(self.smooth_l1_beta) or self.smooth_l1_beta <= 0:
             raise ValueError("smooth_l1_beta must be finite and positive")
         if hasattr(self.forecaster.predictor, "activation_checkpointing"):
             self.forecaster.predictor.activation_checkpointing = options.get("activation_checkpointing", True)
-        self.align_weight = options.get("align_weight", 0.1)
+        self.align_weight = options.get("align_weight", 0.0 if self.direct else 0.1)
         self.align_cosine_weight = options.get("align_cosine_weight", 0.2)
         if any(not math.isfinite(x) or x < 0 for x in (self.align_weight, self.align_cosine_weight)):
             raise ValueError("Alignment weights must be finite and nonnegative")
@@ -71,21 +84,29 @@ class PredictorTask(_ForecastTask):
         return self
 
     def _encode_history(self, history_rgb):
+        """Encode a stack of real frames without gradients (history or targets)."""
         batch, frames = history_rgb.shape[:2]
         with torch.no_grad():
             history = self.forecaster.encode_latents(history_rgb.flatten(0, 1))
         return history.reshape(batch, frames, *history.shape[1:])
 
     def _predict(self, history, events=None):
+        predictor = self.forecaster.predictor
+        if self.direct:
+            predict = predictor.predict_at
+            kwargs = self.timing.direct_kwargs(len(HORIZONS))
+        else:
+            predict = predictor.predict_sequence
+            kwargs = self.timing.sequence_kwargs()
         if getattr(self.forecaster, "event_encoder", None) is None:
             if events is not None:
                 raise ValueError("RGB baseline cannot consume events")
-            return self.forecaster.predictor.predict_sequence(history, **self.timing.sequence_kwargs()), None
+            return predict(history, **kwargs), None
         if events is None:
             raise ValueError("Event-RGB prediction requires history_events")
         encoded = self.forecaster.encode_events(events)
-        predicted = self.forecaster.predictor.predict_sequence(
-            history, **self.timing.sequence_kwargs(), event_context=encoded,
+        predicted = predict(
+            history, **kwargs, event_context=encoded,
             event_grid_size=self.forecaster.event_encoder.output_grid)
         return predicted, encoded
 
@@ -97,13 +118,25 @@ class PredictorTask(_ForecastTask):
         if "future_rgb_target" not in batch:
             raise ValueError("Predictor training requires a separate future_rgb_target")
         history = self._encode_history(batch["history_rgb"])
-        with torch.no_grad():
-            future = self.forecaster.encode_latents(batch["future_rgb_target"])
+        future = batch["future_rgb_target"]
+        if self.direct:
+            if future.ndim != 5 or future.shape[1] != len(HORIZONS):
+                raise ValueError("Direct targets must be four future RGB frames [B,4,C,H,W]")
+            target = self._encode_history(future)
+        else:
+            with torch.no_grad():
+                target = torch.cat((history[:, 1:], self.forecaster.encode_latents(future)[:, None]), dim=1)
         prediction, event_features = self._predict(history, batch.get("history_events"))
-        with torch.no_grad():
-            target = torch.cat((history[:, 1:], future[:, None]), dim=1)
         if prediction.shape != target.shape:
-            raise ValueError("Predicted and teacher next-frame latent shapes differ")
+            raise ValueError("Predicted and target latent shapes differ")
+        if self.direct:
+            # Each query sees the same history. No predictions or targets are fed back.
+            per_h = F.smooth_l1_loss(prediction.float(), target.float(), beta=self.smooth_l1_beta,
+                                      reduction="none").mean((0, 2, 3))
+            loss = per_h.mean()
+            losses = {f"h{50*h}": value for h, value in zip(HORIZONS, per_h.unbind())}
+            losses.update(prediction=loss, total=loss)
+            return losses, prediction, target
         pred_loss = F.smooth_l1_loss(prediction.float(), target.float(), beta=self.smooth_l1_beta)
         align = pred_loss.new_zeros(())
         if event_features is not None and self.align_weight:
@@ -132,9 +165,11 @@ class PredictorTask(_ForecastTask):
         return self._training_loss(losses["total"], batch_size)
 
     def on_validation_epoch_start(self):
-        self.validation_totals = torch.zeros(4, device=self.device, dtype=torch.float64)
-        self.region_totals = torch.zeros(3, 3, device=self.device, dtype=torch.float64)
-        self.validation_predictions = []
+        self.loss_keys = (["prediction", "total"] + [f"h{50*h}" for h in self.horizons]
+                          if self.direct else ["prediction", "alignment", "total"])
+        self.validation_totals = torch.zeros(len(self.loss_keys) + 1, device=self.device, dtype=torch.float64)
+        self.region_totals = torch.zeros(len(self.horizons), 3, 3, device=self.device, dtype=torch.float64)
+        self.validation_predictions = {h: [] for h in self.horizons}
 
     def validation_step(self, batch, batch_idx):
         from ..evaluation.latent import latent_region_totals
@@ -145,38 +180,65 @@ class PredictorTask(_ForecastTask):
         if not torch.isfinite(losses["total"]):
             raise FloatingPointError("Non-finite validation feature loss")
         batch_size = len(batch["history_rgb"])
-        self.validation_totals[:3] += torch.stack([losses[k].detach().double() for k in ("prediction", "alignment", "total")]) * batch_size
-        self.validation_totals[3] += batch_size
-        if "targets" in batch:
-            totals = latent_region_totals(prediction[:,-1], target[:,-1], batch["targets"], self.forecaster.grid_size)
-            self.region_totals += torch.stack(list(totals.values()))
-        if self.detector is not None:
-            for pred, meta in zip(postprocess(self.detector(prediction[:,-1])), batch["meta"], strict=True):
-                self.validation_predictions.append(dict(sample_id=meta["sample_id"], target_id=meta["target_id"],
-                    boxes=pred["boxes"].float().cpu().tolist(), class_ids=pred["labels"].cpu().tolist(),
-                    scores=pred["scores"].float().cpu().tolist()))
+        self.validation_totals[:-1] += torch.stack([losses[k].detach() for k in self.loss_keys]).double() * batch_size
+        self.validation_totals[-1] += batch_size
+        for i, h in enumerate(self.horizons):
+            # The shifted recipe evaluates only its final query at +50 ms.
+            j = i if self.direct else -1
+            if "targets" in batch:
+                boxes = batch["targets"][i] if self.direct else batch["targets"]
+                totals = latent_region_totals(prediction[:, j], target[:, j], boxes, self.forecaster.grid_size)
+                self.region_totals[i] += torch.stack(list(totals.values()))
+            if self.detector is not None:
+                detections = postprocess(self.detector(prediction[:, j]))
+                for pred, meta in zip(detections, batch["meta"], strict=True):
+                    self.validation_predictions[h].append(dict(
+                        sample_id=meta["sample_id"], target_id=meta["target_ids"][i] if self.direct else meta["target_id"],
+                        boxes=pred["boxes"].float().cpu().numpy(), class_ids=pred["labels"].cpu().numpy(),
+                        scores=pred["scores"].float().cpu().numpy()))
 
     def on_validation_epoch_end(self):
         if _distributed():
             dist.all_reduce(self.validation_totals)
             dist.all_reduce(self.region_totals)
-        count = self.validation_totals[3].item()
+        *values, count = self.validation_totals.tolist()
         if count <= 0:
             raise RuntimeError("No validation samples were evaluated")
-        values = self.validation_totals[:3].tolist()
-        metrics = {f"{key}_loss": value/count for key,value in zip(("prediction", "alignment", "total"),values)}
-        for name, totals in zip(("all", "foreground", "background"), self.region_totals.tolist()):
-            l1, cosine, patches = totals
-            if patches:
-                metrics[f"{name}_l1"] = l1/patches
-                metrics[f"{name}_cosine"] = cosine/patches
-        self.last_report = {"metrics": metrics, "metadata": {"num_samples": int(count), "stage": self.stage,
-            "supervision": "all_shifted_next_frames", "smooth_l1_beta": self.smooth_l1_beta,
-            "align_weight": self.align_weight, "input_spec": self.input_spec}}
-        if self.detector is not None:
-            detection = _detection_report(self, self.validation_predictions)
-            self.last_report["metrics"].update(detection["metrics"])
-            self.last_report["per_class"] = detection.get("per_class", {})
-            self.last_report["metadata"]["detection"] = detection["metadata"]
+        metrics = {f"{key}_loss": value/count for key, value in zip(self.loss_keys, values)}
+        metadata = dict(num_samples=int(count), stage=self.stage, input_spec=self.input_spec,
+                        supervision="direct" if self.direct else "all_shifted_next_frames",
+                        smooth_l1_beta=self.smooth_l1_beta, align_weight=self.align_weight)
+        self.last_report = {"metrics": metrics, "metadata": metadata}
+
+        horizons = {}
+        for h, regions in zip(self.horizons, self.region_totals.tolist()):
+            report = {"metrics": {}, "metadata": {"prediction_ms": 50*h, "num_samples": int(count)}}
+            if self.detector is not None:
+                # Gather predictions before COCO scoring, separately for each target inventory.
+                report = _detection_report(self, self.validation_predictions.pop(h), horizon=h if self.direct else None)
+            step = report["metrics"]
+            for name, (l1, cosine, patches) in zip(("all", "foreground", "background"), regions):
+                if patches:
+                    step[f"{name}_l1"] = l1 / patches
+                    step[f"{name}_cosine"] = cosine / patches
+            if self.direct:
+                step["prediction_loss"] = metrics.pop(f"h{50*h}_loss")
+                horizons[str(h)] = report
+            else:
+                metrics.update(step)
+                if self.detector is not None:
+                    self.last_report["per_class"] = report["per_class"]
+                    metadata["detection"] = report["metadata"]
+
+        if self.direct:
+            self.last_report["horizons"] = horizons
+            # Equal weight per horizon, including val_AP used for best.ckpt.
+            if self.detector is not None:
+                metrics["AP"] = sum(r["metrics"]["AP"] for r in horizons.values()) / len(self.horizons)
+            for key in ("all_l1", "foreground_l1", "background_l1", "all_cosine",
+                        "foreground_cosine", "background_cosine"):
+                observed = [r["metrics"][key] for r in horizons.values() if r["metrics"].get(key) is not None]
+                if observed:
+                    metrics[key] = sum(observed) / len(observed)
         self._log_validation_report()
         self.last_validation_step = int(self.global_step)

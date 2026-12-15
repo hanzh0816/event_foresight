@@ -95,7 +95,7 @@ def test_prediction_loss_alone_trains_event_encoder_through_nonzero_gates(tmp_pa
     inputs = batch()
     losses, prediction, target = task.feature_outputs(inputs)
     assert prediction.shape == target.shape == (2, 3, 2, 8)
-    torch.testing.assert_close(losses['prediction'], F.smooth_l1_loss(prediction, target, beta=1.0))
+    torch.testing.assert_close(losses['prediction'], F.smooth_l1_loss(prediction, target, beta=0.1))
     torch.testing.assert_close(losses['total'], losses['prediction'])
     losses['total'].backward()
     assert parameter_gradient_norm(task.forecaster.event_encoder) > 0
@@ -139,7 +139,7 @@ def test_alignment_normalizes_each_sample_time_and_masks_inactive_gradients():
                            requires_grad=True)
     activity = torch.tensor([[[True, False, False, False], [True, True, False, False],
                               [False, False, False, False]]])
-    loss = event_alignment_loss(events, teacher, activity, cosine_weight=0)
+    loss = event_alignment_loss(events, teacher, activity, beta=1.0, cosine_weight=0)
     # SmoothL1=0.5 for the first time, 2.5 for the second; the empty third is zero.
     torch.testing.assert_close(loss, torch.tensor((0.5 + 2.5 + 0.0) / 3))
     loss.backward()

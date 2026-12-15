@@ -1,5 +1,7 @@
 # M1：SmoothL1 beta=0.1 对照
 
+> 以下为单步消融的历史记录。Direct 分支的新训练默认 β=0.1，包括 `event_no_align.yaml`。在此分支复现 β=1 对照需显式设置 `optimization.smooth_l1_beta: 1.0` 并使用独立输出目录。
+
 本实验从 `codex/event-rgb-v31` 的 `5806986` 创建 `codex/m1-beta01`。该基线包含 M1、HDF5 reader cache、独立保存 last checkpoint 和 DDP layout 修复；不需要 teacher、Event SSL 或 F³ 分支。
 
 ## 唯一训练改动

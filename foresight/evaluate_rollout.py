@@ -1,4 +1,4 @@
-"""Evaluate one predictor or the real-frame upper bound on four DSEC horizons."""
+"""Evaluate autoregressive or direct predictions, or the real-frame reference, on four DSEC horizons."""
 
 import argparse
 from datetime import datetime
@@ -15,6 +15,8 @@ def main(argv=None):
     mode.add_argument("--ckpt", "--predictor-checkpoint", help="Trained predictor checkpoint")
     mode.add_argument("--upper-bound", action="store_true",
                       help="Detect real future frames with DINOv2 and the shared detector (default: evaluate_rgb.yaml)")
+    parser.add_argument("--direct", action="store_true",
+                        help="Query all four future times from the same observed history (default: autoregressive)")
     parser.add_argument("--split", choices=("both", "train", "val", "test"), default="both",
                         help="Default: both val and test")
     parser.add_argument("--output-dir", help="New directory for this evaluation (must not exist)")
@@ -24,6 +26,8 @@ def main(argv=None):
     parser.add_argument("--workers", type=int)
     parser.add_argument("--top-fraction", type=float, default=0.2)
     args = parser.parse_args(argv)
+    if args.direct and args.upper_bound:
+        parser.error("--direct requires --ckpt and cannot be combined with --upper-bound")
     if not args.upper_bound and not args.config:
         parser.error("--config is required with --ckpt")
     config_path = args.config or "configs/evaluate_rgb.yaml"
@@ -38,6 +42,8 @@ def main(argv=None):
         config["data"]["num_workers"] = args.workers
 
     label = "future_reference" if args.upper_bound else Path(config_path).stem
+    if args.direct:
+        label += "_direct"
     run = f"smoke-{args.max_samples}" if args.max_samples is not None else "full"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     output = resolve_path(args.output_dir or f"outputs/rollout/{label}/{args.split}/{run}-{stamp}")
@@ -45,8 +51,8 @@ def main(argv=None):
         parser.error(f"Output already exists. Choose another --output-dir ({output})")
     print(f"Output: {output}", flush=True)
     splits = ("val", "test") if args.split == "both" else (args.split,)
-    evaluate_rollout(config, splits, output, reference=args.upper_bound, config_name=Path(config_path).name,
-                     max_samples=args.max_samples, top_fraction=args.top_fraction)
+    evaluate_rollout(config, splits, output, reference=args.upper_bound, direct=args.direct,
+                     config_name=Path(config_path).name, max_samples=args.max_samples, top_fraction=args.top_fraction)
     print(f"Completed: {output}", flush=True)
     return output
 

@@ -9,7 +9,7 @@ import torch
 
 from foresight.data import RGBDataset, RGBSequenceReader
 from foresight.data.definitions import DEFAULT_SPLITS, WindowUnavailableError
-from foresight.data.rollout import collate_rollout, rollout_dataset
+from foresight.data.rollout import collate_rollout, direct_dataset, rollout_dataset
 from foresight.evaluation.detection import FutureDetectionEvaluator
 from foresight.evaluation.diagnostics import motion_subset
 from test_data import rgb_fixture
@@ -129,3 +129,52 @@ def test_events_end_at_observation_cutoff_and_reopen_after_pickle(event_fixture)
         handle["t_offset"][()] = int(times[39])
     with pytest.raises(WindowUnavailableError, match="RGB inventory is unchanged"):
         rollout_dataset(config, "train")
+
+
+def test_direct_split_manifests_and_four_frame_targets(rgb_fixture, monkeypatch):
+    root, _, times, _ = rgb_fixture
+    monkeypatch.setitem(DEFAULT_SPLITS, "val", ("seq",))
+    config = _config(root)
+    config["data"].update(train_sample_ids=["seq:40"], val_sample_ids=["seq:40", "seq:39"])
+    with direct_dataset(config, "val") as val, rollout_dataset(config, "val") as evaluation:
+        assert evaluation.sample_ids == ["seq:39", "seq:40"]
+        assert val.sample_ids == config["data"]["val_sample_ids"]
+        assert val.source_indices == [1, 0]
+        assert val.horizontal_flip_prob == 0
+        batch = collate_rollout([val[0], val[1]])
+        assert not any(meta["horizontal_flipped"] for meta in batch["meta"])
+        assert batch["meta"][0]["target_timestamps_us"] == times[41:45].tolist()
+        assert batch["future_rgb_target"].shape == (2, 4, 3, 28, 56)
+        assert len(batch["targets"]) == 4
+        torch.testing.assert_close(batch["future_rgb_target"][0], evaluation[1]["future_rgb_target"])
+    del config["data"]["horizontal_flip_prob"]
+    with direct_dataset(config, "train") as train:
+        assert train.horizontal_flip_prob == 0.5
+        assert train.sample_ids == ["seq:40"] and train.full_inventory_size == 2
+    config["data"]["train_sample_ids"] = ["seq:41"]
+    with pytest.raises(ValueError, match="not in the selected inventory"):
+        direct_dataset(config, "train")
+
+
+def test_direct_train_flips_all_targets_and_observed_events_together(event_fixture):
+    root, path, times = event_fixture
+    # Hit a bilinear sampling point so the small test voxel grid retains the events.
+    with h5py.File(path / "events/left/events.h5", "r+") as handle:
+        handle["events/x"][:] = 44
+        handle["events/y"][:] = 37
+    config = _config(root, event=True)
+    with rollout_dataset(config, "train") as evaluation:
+        plain = evaluation[0]
+    with direct_dataset(config, "train") as train:
+        flipped = train[0]
+    assert flipped["meta"]["horizontal_flipped"] and not plain["meta"]["horizontal_flipped"]
+    assert flipped["meta"]["event_end_us"] == times[36:40].tolist()
+    assert flipped["meta"]["target_timestamps_us"] == times[40:44].tolist()
+    assert plain["history_events"].any()
+    for key in ("history_rgb", "future_rgb_target", "history_events"):
+        torch.testing.assert_close(flipped[key], plain[key].flip(-1))
+    assert torch.equal(flipped["event_activity"], plain["event_activity"].reshape(4, 2, 4).flip(-1).flatten(1))
+    for target, expected in zip(flipped["target"], plain["target"], strict=True):
+        torch.testing.assert_close(target["boxes"][:, 0], 1 - expected["boxes"][:, 0])
+        torch.testing.assert_close(target["boxes"][:, 1:], expected["boxes"][:, 1:])
+        assert torch.equal(target["labels"], expected["labels"])
