@@ -114,7 +114,10 @@ def test_direct_recipes_and_resume_boundaries(tmp_path, monkeypatch):
     assert rgb["optimization"] == m1["optimization"]
     assert rgb["optimization"]["smooth_l1_beta"] == 0.1
     assert rgb["optimization"]["align_weight"] == 0
-    assert rgb["data"]["batch_size"] * rgb["optimization"]["accumulation_steps"] * 8 == 64
+    for config in (rgb, m1):
+        assert config["data"]["batch_size"] == 8
+        assert config["data"]["num_workers"] == 16
+        assert config["optimization"]["accumulation_steps"] == 1
     cfg = recipe(tmp_path, event_enabled=False, align_weight=0)
     cfg["data"].update(root=tmp_path, context_frames=4)
     task = PredictorTask(cfg, forecaster=FourFrameForecaster(event_enabled=False))

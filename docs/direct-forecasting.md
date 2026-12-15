@@ -16,7 +16,9 @@ python -m foresight.train --config configs/direct_rgb.yaml
 python -m foresight.train --config configs/direct_m1.yaml
 ```
 
-默认 40 epochs、BF16、AdamW、5% warmup、cosine，predictor 学习率 1e-4，Event encoder 学习率 2e-4。使用全部可见 GPU。8 卡 × 每卡 2 个起点 × 累积 4 次为全局 batch 64。改为 4 卡时，将两份配方共用的 `optimization.accumulation_steps` 改为 8 即可保持相同 batch。
+默认 40 epochs、BF16、AdamW、5% warmup、cosine，predictor 学习率 1e-4，Event encoder 学习率 2e-4。训练使用全部可见 GPU。两套配置共用 `direct_rgb.yaml` 中的批量设置。
+
+训练和训练内验证每卡每批读取 8 个观测起点，每个 DataLoader 使用 16 个 worker。默认 `optimization.accumulation_steps: 1`，8 卡每次更新使用 64 个起点，共监督 256 个未来时刻。若使用 4 卡，将累积步数设为 2 即可保持全局 batch 64。独立评测使用 `evaluation.batch_size`，默认为 1。
 
 每个划分取四个未来目标都有效的共同起点。训练、验证、测试分别为 46,425、7,722、9,520 个起点。训练以 0.5 概率对全部历史 RGB、目标 RGB、框和 Event 同步水平翻转。验证和独立评测关闭翻转。
 
