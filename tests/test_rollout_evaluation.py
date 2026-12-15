@@ -8,7 +8,7 @@ import torch
 from foresight.config import resolve_config_path
 from foresight.data.rollout import rollout_dataset
 from foresight.evaluate_rollout import main
-from foresight.evaluation.rollout import _region_rows, inventory, predict, score_cached
+from foresight.evaluation.horizons import _region_rows, cache_predictions, inventory, score_cached
 from foresight.export_rollout import main as export
 from scripts.summarize_rollout import rows
 from test_data import rgb_fixture
@@ -18,8 +18,7 @@ from test_data import rgb_fixture
     ["--config", "configs/evaluate_rgb.yaml"],
     ["--ckpt", "best.ckpt"],
     ["--upper-bound", "--ckpt", "best.ckpt"],
-    ["--upper-bound", "--direct"],
-    ["--direct", "--config", "configs/evaluate_rgb.yaml"],
+    ["--config", "configs/evaluate_rgb.yaml", "--ckpt", "best.ckpt", "--direct"],
     ["--upper-bound", "--model", "b1"],
     ["--upper-bound", "--experiment-name", "example"],
 ])
@@ -51,40 +50,37 @@ def test_evaluation_selects_architecture_from_any_config(tmp_path, monkeypatch):
     assert models[-1]["predictor_checkpoint"] is None
 
 
-@pytest.mark.parametrize("mode,split", [("autoregressive", "both"), ("future_reference", "val"), ("direct", "both")])
-def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, capsys, mode, split):
+@pytest.mark.parametrize("upper,split", [(False, "both"), (True, "val")])
+def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, split):
     from contextlib import nullcontext
     from types import SimpleNamespace
-    from foresight.evaluation import rollout
+    from foresight.evaluation import horizons, rollout
 
     monkeypatch.setenv("Work", str(tmp_path))
     loads = []
-    upper = mode == "future_reference"
-    direct = mode == "direct"
     args = ["--workers", "0", "--max-samples", "2"]
     if upper:
         args += ["--upper-bound"]
     else:
         args += ["--config", "configs/evaluate_m1_beta01.yaml", "--ckpt", "best.ckpt"]
-        if direct:
-            args += ["--direct"]
     if split != "both":
         args += ["--split", split]
     monkeypatch.setattr(rollout, "setup_cuda", lambda config: "cpu")
-    monkeypatch.setattr(rollout, "inference_context", lambda config: nullcontext())
-    monkeypatch.setattr(rollout, "_asset", lambda path: {"path": str(path), "sha256": "e" * 64})
+    monkeypatch.setattr(horizons, "inference_context", lambda config: nullcontext())
+    monkeypatch.setattr(horizons, "_asset", lambda path: {"path": str(path), "sha256": "e" * 64})
+    forecast = object()
 
     def load(config, persistence):
         loads.append(persistence)
-        return SimpleNamespace(to=lambda device: None)
+        return SimpleNamespace(to=lambda device: SimpleNamespace(rollout_features=forecast))
 
     monkeypatch.setattr(rollout, "load_pipeline", load)
-    monkeypatch.setattr(rollout, "rollout_dataset", lambda config, split: nullcontext(
+    monkeypatch.setattr(horizons, "rollout_dataset", lambda config, split: nullcontext(
         SimpleNamespace(split=split, full_inventory_size=2)))
     groups = {"all": [0, 1], "high_motion": [0], "nonuniform": [1]}
-    monkeypatch.setattr(rollout, "inventory", lambda *args: {"groups": groups})
+    monkeypatch.setattr(horizons, "inventory", lambda *args: {"groups": groups})
     calls = []
-    monkeypatch.setattr(rollout, "predict", lambda *args, **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(horizons, "cache_predictions", lambda *args, forecast: calls.append(forecast))
 
     def score(dataset, h, groups, path):
         return {key: dict(metadata=dict(split=dataset.split, subset=key, horizon_steps=h, prediction_ms=50*h,
@@ -93,15 +89,9 @@ def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, capsys, 
                           metrics=dict(AP=h / 10, APs=None), per_class={"car": dict(AP=.1, AR=.2, num_gt=2)})
                 for key, ids in groups.items()}
 
-    monkeypatch.setattr(rollout, "score_cached", score)
+    monkeypatch.setattr(horizons, "score_cached", score)
     root = main(args)
     assert loads == [upper]
-    splits = ["val", "test"] if split == "both" else [split]
-    assert calls == [dict(reference=upper, direct=direct)] * len(splits)
-    for name in splits:
-        raw = json.loads(((root / name if split == "both" else root) / "metrics.json").read_text())
-        assert raw["mode"] == mode
-        assert len(raw["horizons"]) == 4
     assert root.name.startswith("smoke-2-")
     destination = root / "dashboard-import.json"
     assert not destination.exists()
@@ -110,17 +100,13 @@ def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, capsys, 
     export_args = ["--input-dir", str(root), "--experiment-name"]
     with pytest.raises(SystemExit):
         export([*export_args, "  "])
-    if direct:
-        with pytest.raises(SystemExit):
-            export([*export_args, "direct"])
-        assert "dashboard does not support direct" in capsys.readouterr().err
-        assert not destination.exists()
-        return
     export([*export_args, "任意实验"])
     text = destination.read_text()
     assert str(tmp_path) not in text
     assert json.loads(text)["experiment_name"] == "任意实验"
     results = json.loads(text)["results"]
+    splits = ["val", "test"] if split == "both" else [split]
+    assert calls == [None if upper else forecast] * len(splits)
     assert len(results) == 12 * len(splits)
     for name in splits:
         raw = json.loads(((root / name if split == "both" else root) / "metrics.json").read_text())
@@ -168,7 +154,7 @@ def test_reference_detects_each_true_target_without_a_predictor(tmp_path):
 
     rgb = torch.arange(1, 9, dtype=torch.float32).reshape(2, 4, 1, 1, 1) / 10
     meta = [dict(sample_id=str(i), target_ids=[f"{i}/{h}" for h in range(1, 5)]) for i in range(2)]
-    predict(Reference(), [dict(future_rgb_target=rgb, meta=meta)], "cpu", tmp_path, reference=True)
+    cache_predictions(Reference(), [dict(future_rgb_target=rgb, meta=meta)], "cpu", tmp_path, forecast=None)
     for h in range(1, 5):
         cache = json.loads((tmp_path / f"h{h}_predictions.json").read_text())
         assert cache["region_totals"] is None
@@ -177,38 +163,6 @@ def test_reference_detects_each_true_target_without_a_predictor(tmp_path):
             expected = (2 * rgb[i, h - 1]).sigmoid().item()
             assert record["scores"] == pytest.approx([expected])
         assert len(cache["predictions"]) == len(meta)
-
-
-def test_direct_evaluation_scores_each_query_against_its_future_target(tmp_path):
-    class Encoder:
-        grid_size = (1, 1)
-
-        @staticmethod
-        def encode_latents(rgb):
-            return rgb.flatten(2)
-
-    class Direct:
-        forecaster = Encoder()
-
-        @staticmethod
-        def direct_features(rgb, events, *, horizon_steps):
-            assert events is None and horizon_steps == 4
-            return rgb.flatten(3)
-
-        @staticmethod
-        def detector(features):
-            return dict(pred_logits=features, pred_boxes=torch.full((len(features), 1, 4), 0.5))
-
-    history = torch.arange(1, 5, dtype=torch.float32).reshape(1, 4, 1, 1, 1)
-    batch = dict(history_rgb=history, future_rgb_target=3 * history,
-                 targets=[[{"boxes": torch.empty(0, 4)}] for _ in range(4)],
-                 meta=[dict(sample_id="cutoff", target_ids=["a", "b", "c", "d"])])
-    predict(Direct(), [batch], "cpu", tmp_path, direct=True)
-    for h, target_id in enumerate("abcd", 1):
-        cache = json.loads((tmp_path / f"h{h}_predictions.json").read_text())
-        assert cache["predictions"][0]["target_id"] == target_id
-        assert cache["predictions"][0]["scores"] == pytest.approx([history[0, h - 1].sigmoid().item()])
-        assert cache["region_totals"][0][0][0] == 2 * h
 
 
 def test_cached_metrics_use_every_target_and_weight_by_patch_count(rgb_fixture, tmp_path):
@@ -262,13 +216,6 @@ def test_comparison_checks_inventory_and_detector_before_export(tmp_path):
     assert first["model"] == "m1" and second["model"] == "new.yaml@" + "b" * 12
     assert first["horizon_ms"] == 200 and second["AP"] == 30 and second["AR100"] == 40
     assert first["APs"] is None and first["all_l1"] == .2
-    direct = tmp_path / "direct.json"
-    direct.write_text(json.dumps(dict(source, mode="direct")))
-    ar_row, direct_row = rows([b, direct])
-    assert ar_row["model"] == direct_row["model"]
-    assert (ar_row["mode"], direct_row["mode"]) == ("autoregressive", "direct")
-    with pytest.raises(ValueError, match="Duplicate"):
-        list(rows([direct, direct]))
     for field in (source["inventory"], source["assets"]["detector_checkpoint"]):
         original = field["sha256"]
         field["sha256"] = "other"

@@ -48,13 +48,7 @@ class ForecastDetector(nn.Module):
         return self.forecaster.predictor.predict_at(
             history, **times, **self._event_kwargs(history_events, event_off=event_off))
 
-    def features(self, history_rgb, history_events=None, *, horizon_steps=1, event_off=False, persistence=False,
-                 direct=False):
-        if direct:
-            if persistence:
-                raise ValueError("Direct prediction cannot be combined with persistence")
-            return self.direct_features(history_rgb, history_events, horizon_steps=horizon_steps,
-                                        last_only=True, event_off=event_off)[:, 0]
+    def features(self, history_rgb, history_events=None, *, horizon_steps=1, event_off=False, persistence=False):
         history = self._encode_history(history_rgb)
         if persistence:
             return history[:, -1]

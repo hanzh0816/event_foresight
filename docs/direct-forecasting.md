@@ -37,19 +37,17 @@ python -m foresight.train --config configs/direct_m1.yaml \
 
 ## 独立评测
 
-选择与权重匹配的模型。下例评测 M1，换成 `model=direct_rgb` 即可评测 B1。每个输出目录必须是新目录。默认依次评测 val 和 test。加 `--split val` 可只跑验证集。
+Direct 模型只做固定观测截止时刻的直接预测。评测沿用训练 YAML。下例评测 M1-Direct，换成 `model=direct_rgb` 即可评测 B1-Direct。
 
 ```bash
 model=direct_m1
 root="$Work/outputs/$model"
-python -m foresight.evaluate_rollout --config "configs/$model.yaml" \
-  --ckpt "$root/checkpoints/best.ckpt" --direct --output-dir "$root/eval_direct"
-python -m foresight.evaluate_rollout --config "configs/$model.yaml" \
-  --ckpt "$root/checkpoints/best.ckpt" --output-dir "$root/eval_ar"
-python scripts/summarize_rollout.py "$root/eval_direct/val/metrics.json" \
-  "$root/eval_ar/val/metrics.json" > "$root/comparison_val.csv"
+python -m foresight.evaluate_direct --config "configs/$model.yaml" \
+  --ckpt "$root/checkpoints/best.ckpt"
 ```
 
-独立评测通过 `--direct` 明确指定直接查询，省略时执行原有 50 ms 自回归。两者复用相同起点及高动态、非匀速分组，并在 `metrics.json` 分别标记 `direct` 与 `autoregressive`。CSV 中 AP/AR 以百分制展示。工作台当前仅支持自回归和真实帧参照，导出命令会拒绝将 Direct 写成 AR 成绩。
+默认加载一次模型，依次评测 val 和 test，结果保存在 `$root/eval_direct/both/full-<时间戳>/` 下的 `val/` 和 `test/`。指定 `--output-dir` 时请使用新目录。单独评测可选 `--split val`、`--split test` 或 `--split train`，结果直接写入本次输出目录。检查流程可加 `--max-samples 8 --batch-size 2 --workers 0`。
 
-推理时 `model.direct_features(rgb, events)` 返回四个并行目标 [B,4,2048,768]。仅查询 +150 ms 可调用 `model.features(rgb, events, horizon_steps=3, direct=True)`。RGB-only 的 events 取 None。
+每个划分沿用四档共同起点与相同的运动分组。每个起点只编码一次历史，四个查询之间不回填预测结果。每个时距分别计算全集、高动态和非匀速 Top 20% 的检测与特征指标。每个划分保存 `inventory.json`、四份预测缓存和 `metrics.json`，其中 `mode` 为 `direct`。AP 和 AR 取值为 0–1。当前工作台的 Rollout 导出不接受 Direct 结果。
+
+在 Python 中用 `load_pipeline(config)` 加载配置中指定的预测器和检测头。`model.direct_features(rgb, events)` 返回四个时距的特征，形状为 `[B,4,2048,768]`。仅查询 +150 ms 可调用 `model.direct_features(rgb, events, horizon_steps=3, last_only=True)[:, 0]`。RGB-only 的 `events` 取 `None`。

@@ -68,37 +68,3 @@ def test_rollout_features_matches_each_endpoint_and_encodes_history_once(with_ev
     else:
         with pytest.raises(ValueError, match="cannot consume events"):
             model.rollout_features(rgb, torch.randn(2, 4, 4, 32, 64))
-
-
-@pytest.mark.parametrize("with_events", [False, True])
-@torch.inference_mode()
-def test_direct_queries_share_one_history_and_match_single_targets(with_events, monkeypatch):
-    torch.manual_seed(73)
-    forecaster = TinyForecaster(with_events)
-    timing = ForecastTiming.from_config({"data": {}})
-    model = ForecastDetector(forecaster, nn.Identity(), timing=timing).eval()
-    rgb = torch.randn(2, 4, 3, 28, 56)
-    events = torch.randn(2, 4, 4, 32, 64) if with_events else None
-    calls = []
-    predict_at = forecaster.predictor.predict_at
-
-    def record(history, **kwargs):
-        queries = kwargs["query_times"]
-        torch.testing.assert_close(kwargs["observation_times"], timing.context_times[-1:].expand_as(queries))
-        torch.testing.assert_close(kwargs["context_times"], timing.context_times)
-        torch.testing.assert_close(kwargs["event_times"], timing.event_times)
-        calls.append(queries)
-        return predict_at(history, **kwargs)
-
-    monkeypatch.setattr(forecaster.predictor, "predict_at", record)
-    direct = model.direct_features(rgb, events)
-    assert direct.shape == (2, 4, 8, 24)
-    assert len(calls) == 1 and forecaster.rgb_calls == 1 and forecaster.event_calls == int(with_events)
-    times = timing.forecast_kwargs(4)["query_times"]
-    torch.testing.assert_close(calls[0], times)
-    for step in range(1, 5):
-        point = model.features(rgb, events, horizon_steps=step, direct=True)
-        torch.testing.assert_close(calls[-1], times[step - 1:step])
-        torch.testing.assert_close(point, direct[:, step - 1])
-    assert len(calls) == 5
-    torch.testing.assert_close(model.rollout_features(rgb, events, horizon_steps=1), direct[:, :1])

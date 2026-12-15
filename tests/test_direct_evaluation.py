@@ -1,0 +1,124 @@
+"""Independent fixed-cutoff forecasts and their per-horizon metrics."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+import torch
+from torch import nn
+
+from foresight.config import resolve_config_path
+from foresight.data.definitions import DEFAULT_SPLITS
+from foresight.evaluate_direct import main
+from foresight.evaluation import direct
+from foresight.export_rollout import read_results
+from foresight.inference.pipeline import ForecastDetector
+from foresight.timing import ForecastTiming
+from test_data import rgb_fixture
+from test_rollout_pipeline import TinyForecaster, cpu_threads
+
+
+@pytest.mark.parametrize("args", [
+    ["--config", "configs/direct_rgb.yaml"],
+    ["--ckpt", "best.ckpt"],
+    ["--config", "configs/direct_m1.yaml", "--ckpt", "best.ckpt", "--upper-bound"],
+])
+def test_direct_requires_a_config_and_predictor(args):
+    with pytest.raises(SystemExit):
+        main(args)
+
+
+def test_direct_evaluates_both_splits_once_per_batch(rgb_fixture, monkeypatch):
+    root = rgb_fixture[0]
+    monkeypatch.setenv("Work", str(root))
+    for split in ("val", "test"):
+        monkeypatch.setitem(DEFAULT_SPLITS, split, ("seq",))
+    (root / "test").symlink_to(root / "train", target_is_directory=True)
+    cfg = root / "tiny.yaml"
+    cfg.write_text(f"""extends: {resolve_config_path("configs/direct_rgb.yaml")}
+data:
+  root: {root}
+  image_size: [28, 42]
+runtime:
+  precision: 32-true
+model:
+  encoder_checkpoint: {cfg}
+""")
+    loads, calls = [], []
+
+    class Model(nn.Module):
+        forecaster = SimpleNamespace(grid_size=(1, 1), encode_latents=lambda x: torch.zeros(len(x), 1, 1))
+
+        def direct_features(self, rgb, events, *, horizon_steps):
+            assert events is None and rgb.shape == (2, 4, 3, 28, 42)
+            calls.append(horizon_steps)
+            return torch.arange(1., 5.).reshape(1, 4, 1, 1).expand(2, -1, -1, -1)
+
+        def detector(self, features):
+            # Only the first query finds the car at the annotated location.
+            boxes = torch.tensor([25/640, 40/480, 30/640, 40/480]).repeat(len(features), 1, 1)
+            if features[0].item() != 1:
+                boxes[:, :, 0] = .5
+            return dict(pred_logits=features.expand(-1, -1, 3), pred_boxes=boxes)
+
+    def load(config):
+        loads.append(config["model"]["predictor_checkpoint"])
+        return Model()
+
+    monkeypatch.setattr(direct, "setup_cuda", lambda config: "cpu")
+    monkeypatch.setattr(direct, "load_pipeline", load)
+    args = ["--config", str(cfg), "--ckpt", str(cfg), "--detector-checkpoint", str(cfg),
+            "--workers", "0", "--batch-size", "2", "--max-samples", "2"]
+    output = main(args)
+    assert loads == [str(cfg)] and calls == [4, 4]
+    assert output.parent == root / "outputs/direct_rgb/eval_direct/both"
+    for split in ("val", "test"):
+        folder = output / split
+        metrics = json.loads((folder / "metrics.json").read_text())
+        assert metrics["mode"] == "direct" and metrics["split"] == split
+        for h in range(1, 5):
+            cache = json.loads((folder / f"h{h}_predictions.json").read_text())
+            assert [p["target_id"] for p in cache["predictions"]] == [f"seq/{i+h:06}" for i in (39, 40)]
+            groups = metrics["horizons"][str(h)]
+            assert set(groups) == {"all", "high_motion", "nonuniform"}
+            for report in groups.values():
+                assert report["metrics"]["all_l1"] == h
+                assert report["metrics"]["AP"] == pytest.approx(1. if h == 1 else 0.)
+    with pytest.raises(SystemExit):
+        main([*args, "--output-dir", str(output)])
+    with pytest.raises(ValueError, match="Rollout mode"):
+        read_results(output)
+
+
+@pytest.mark.parametrize("with_events", [False, True])
+@torch.inference_mode()
+def test_direct_queries_share_one_history_and_match_single_targets(with_events, monkeypatch):
+    torch.manual_seed(73)
+    forecaster = TinyForecaster(with_events)
+    timing = ForecastTiming.from_config({"data": {}})
+    model = ForecastDetector(forecaster, nn.Identity(), timing=timing).eval()
+    rgb = torch.randn(2, 4, 3, 28, 56)
+    events = torch.randn(2, 4, 4, 32, 64) if with_events else None
+    calls = []
+    predict_at = forecaster.predictor.predict_at
+
+    def record(history, **kwargs):
+        queries = kwargs["query_times"]
+        torch.testing.assert_close(kwargs["observation_times"], timing.context_times[-1:].expand_as(queries))
+        torch.testing.assert_close(kwargs["context_times"], timing.context_times)
+        torch.testing.assert_close(kwargs["event_times"], timing.event_times)
+        calls.append(queries)
+        return predict_at(history, **kwargs)
+
+    monkeypatch.setattr(forecaster.predictor, "rollout", lambda *a, **kw: pytest.fail("Unexpected rollout"))
+    monkeypatch.setattr(forecaster.predictor, "predict_at", record)
+    direct = model.direct_features(rgb, events)
+    assert direct.shape == (2, 4, 8, 24)
+    assert len(calls) == 1 and forecaster.rgb_calls == 1 and forecaster.event_calls == int(with_events)
+    times = timing.forecast_kwargs(4)["query_times"]
+    torch.testing.assert_close(calls[0], times)
+    for step in range(1, 5):
+        point = model.direct_features(rgb, events, horizon_steps=step, last_only=True)[:, 0]
+        torch.testing.assert_close(calls[-1], times[step - 1:step])
+        torch.testing.assert_close(point, direct[:, step - 1])
+    assert len(calls) == 5

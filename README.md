@@ -29,6 +29,13 @@ curl -fL --retry 3 -C - \
 
 ## 训练与评测
 
+[Direct Forecasting](docs/direct-forecasting.md) 沿用训练配置，一次查询四个时距。B1-Direct 将下例中的 `direct_m1` 换为 `direct_rgb`。
+
+```bash
+python -m foresight.evaluate_direct --config configs/direct_m1.yaml \
+  --ckpt "$Work/outputs/direct_m1/checkpoints/best.ckpt"
+```
+
 [DSEC 四步 rollout 评测](docs/rollout-evaluation.md) 每次指定一份推理配置和预测器权重，默认一次完成 val、test 的 +50、+100、+150、+200 ms 和三个运动分组。单独评测真实帧检测上界时使用 `python -m foresight.evaluate_rollout --upper-bound`。
 
 ```bash

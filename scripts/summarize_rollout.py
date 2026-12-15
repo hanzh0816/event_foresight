@@ -17,10 +17,9 @@ def rows(paths):
         if not model:
             predictor = run["assets"].get("predictor_checkpoint")
             model = f"{run['config_name']}@{predictor['sha256'][:12]}" if predictor else run["mode"]
-        key = (model, split, run["mode"])
-        if key in seen:
-            raise ValueError(f"Duplicate result for {model} {split} {run['mode']}")
-        seen.add(key)
+        if (model, split) in seen:
+            raise ValueError(f"Duplicate result for {model} {split}")
+        seen.add((model, split))
         signature = (run["inventory"]["sha256"], run["assets"]["encoder_checkpoint"]["sha256"],
                      run["assets"]["detector_checkpoint"]["sha256"], run["precision"])
         if protocol.setdefault(split, signature) != signature:
