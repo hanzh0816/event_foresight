@@ -11,8 +11,7 @@ from foresight.config import resolve_config_path
 from foresight.data.definitions import DEFAULT_SPLITS
 from foresight.evaluate_direct import main
 from foresight.evaluation import direct
-from foresight.export_direct import main as export_direct
-from foresight.export_rollout import read_results
+from foresight.export_dashboard import main as export_dashboard
 from foresight.inference.pipeline import ForecastDetector
 from foresight.timing import ForecastTiming
 from test_data import rgb_fixture
@@ -87,11 +86,9 @@ model:
                 assert report["metrics"]["AP"] == pytest.approx(1. if h == 1 else 0.)
     with pytest.raises(SystemExit):
         main([*args, "--output-dir", str(output)])
-    with pytest.raises(ValueError, match="export_direct"):
-        read_results(output)
 
     def export(directory):
-        return export_direct(["--input-dir", str(directory), "--experiment-name", "B1-Direct"])
+        return export_dashboard(["--input-dir", str(directory), "--experiment-name", "B1-Direct"])
 
     report = export(output)
     destination = output / "dashboard-import.json"
@@ -113,9 +110,9 @@ model:
             assert row["metrics"] == original["metrics"] and info["perClass"] == original["per_class"]
     assert loads == [str(cfg)] and calls == [4, 4]
 
-    # Do not relabel a different inference path or overwrite an earlier good export.
+    # Invalid modes or missing predictor data must not overwrite an earlier export.
     path = output / "test/metrics.json"
-    for mode in ("autoregressive", "future_reference"):
+    for mode in ("unknown", "future_reference"):
         path.write_text(json.dumps(dict(source, mode=mode)))
         with pytest.raises(SystemExit):
             export(output / "test")

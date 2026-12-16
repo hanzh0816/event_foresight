@@ -1,4 +1,4 @@
-"""Convert completed four-horizon metrics to dashboard records without model or data access."""
+"""Export Direct, autoregressive or future-reference metrics to dashboard-import.json."""
 
 import argparse
 import json
@@ -8,15 +8,15 @@ from pathlib import Path
 from .config import resolve_path
 
 
-def dashboard_rows(summary, modes):
+def dashboard_rows(summary):
     """Match the dashboard's rollout import fields without exporting server paths."""
     assets = summary["assets"]
     predictor = assets.get("predictor_checkpoint")
     mode = summary["mode"]
-    if mode not in modes:
-        hint = " Use foresight.export_direct for Direct predictions." if mode == "direct" else ""
-        raise ValueError(f"Expected {' or '.join(modes)} metrics, got {mode!r}.{hint}")
-    if (mode == "future_reference") == bool(predictor):
+    if mode not in ("direct", "autoregressive", "future_reference"):
+        raise ValueError(f"Unknown prediction mode: {mode!r}")
+    requires_predictor = mode in ("direct", "autoregressive")
+    if bool(predictor) != requires_predictor:
         raise ValueError("Prediction mode does not match predictor checkpoint")
     if summary["split"] not in ("train", "val", "test"):
         raise ValueError("Expected train, val or test metrics")
@@ -51,11 +51,11 @@ def dashboard_rows(summary, modes):
             )
 
 
-def read_results(directory, modes):
+def read_results(directory):
     """Single-split runs have a root metrics.json. Paired runs require both splits."""
     single = directory / "metrics.json"
     if single.is_file():
-        return list(dashboard_rows(json.loads(single.read_text(encoding="utf-8")), modes))
+        return list(dashboard_rows(json.loads(single.read_text(encoding="utf-8"))))
 
     results = []
     for split in ("val", "test"):
@@ -69,12 +69,12 @@ def read_results(directory, modes):
             val_settings = settings
         elif settings != val_settings:
             raise ValueError("Different weights or evaluation settings in val and test")
-        results.extend(dashboard_rows(summary, modes))
+        results.extend(dashboard_rows(summary))
     return results
 
 
-def export_dashboard(argv, *, description, modes):
-    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input-dir", required=True, help="Output directory of one completed evaluation")
     parser.add_argument("--experiment-name", required=True, help="Experiment name on the dashboard")
     args = parser.parse_args(argv)
@@ -83,7 +83,7 @@ def export_dashboard(argv, *, description, modes):
         parser.error("Experiment name must not be blank")
     directory = resolve_path(args.input_dir)
     try:
-        results = read_results(directory, modes)
+        results = read_results(directory)
     except (FileNotFoundError, KeyError, ValueError) as error:
         parser.error(f"Incomplete or invalid evaluation in {directory}: {error}")
     report = {"experiment_name": name, "results": results}
@@ -93,3 +93,7 @@ def export_dashboard(argv, *, description, modes):
     temporary.replace(destination)
     print(f"Dashboard: {destination} ({len(results)} results)", flush=True)
     return report
+
+
+if __name__ == "__main__":
+    main()

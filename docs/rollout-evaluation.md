@@ -45,7 +45,7 @@ CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate_rollout --upper-bound
 
 ```bash
 RUN_DIR=/absolute/path/to/completed-run
-python -m foresight.export_rollout \
+python -m foresight.export_dashboard \
   --input-dir "$RUN_DIR" \
   --experiment-name "261210-v3.1-M1-beta01"
 ```
@@ -79,8 +79,4 @@ full-<时间戳>/
 - 特征指标为全图、前景和背景各自的 L1 与 cosine。缺测保留原始 null 或缺省。真实帧上界不含预测器哈希和特征误差。
 - 各划分的 `metrics.json` 保留完整元数据和原始指标，可独立复核或导出。`inventory.json` 保存样本清单和分组统计。四份预测缓存保存逐帧框、分数、类别与区域统计，可用 `score_cached` 重新计分。
 
-## 给内网 Agent 的导出提示词
-
-> 请在评测分支的仓库根目录运行 `python -m foresight.export_rollout --input-dir "$RUN_DIR" --experiment-name "$EXPERIMENT_NAME"`，只交付本次生成的 dashboard-import.json。核对 experiment_name、checkpoint 和 config_name。默认 val、test 各有 12 条 results，分别覆盖 4 个 horizonMs（50、100、150、200）和 3 个 subset（all、high_motion、nonuniform）。正式结果的 rollout.maxSamples 应为 null。若仅指定一个划分，应有 12 条。保留所有原值及哈希。文件缺失或记录不全时报告异常，禁止跨运行拼接。
-
-在工作台「导入导出」选择这一份 JSON，使用文件中的任务，预览后应用。进入「实验记录」选择 Rollout 查看各划分。
+[内网 Agent 导出提示词](https://event-rgb-experiments.hanzhonghui0816.chatgpt.site/help#export-prompt)适用于 Direct、Rollout 和真实帧上界。导出程序自动读取原始 `mode`。在工作台「导入导出」选择生成的 JSON，保留文件中的任务，预览后应用。

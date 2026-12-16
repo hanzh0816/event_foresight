@@ -9,7 +9,7 @@ from foresight.config import resolve_config_path
 from foresight.data.rollout import rollout_dataset
 from foresight.evaluate_rollout import main
 from foresight.evaluation.horizons import _region_rows, cache_predictions, inventory, score_cached
-from foresight.export_rollout import main as export
+from foresight.export_dashboard import main as export
 from scripts.summarize_rollout import rows
 from test_data import rgb_fixture
 
@@ -118,6 +118,7 @@ def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, s
             assert e["task"] == "rollout" and e["metrics"] == original["metrics"]
             assert e["config_name"] == raw["config_name"]
             assert e["checkpoint"] == (None if upper else "best.ckpt")
+            assert r["mode"] == ("future_reference" if upper else "autoregressive")
             assert r["perClass"] == original["per_class"]
             assert r["maxSamples"] == 2
             assert (r["predictorSha256"] is None) == upper
@@ -128,6 +129,13 @@ def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, s
     if split == "both":
         test_path = root / "test" / "metrics.json"
         raw = json.loads(test_path.read_text())
+        # A Direct split is valid on its own, but must not be paired with an AR split.
+        test_path.write_text(json.dumps(dict(raw, mode="direct")))
+        single = export(["--input-dir", str(test_path.parent), "--experiment-name", "Direct"])
+        assert len(single["results"]) == 12
+        assert all(e["rollout"]["mode"] == "direct" for e in single["results"])
+        with pytest.raises(SystemExit):
+            export([*export_args, "mixed modes"])
         raw["assets"]["predictor_checkpoint"]["sha256"] = "b" * 64
         test_path.write_text(json.dumps(raw))
         with pytest.raises(SystemExit):

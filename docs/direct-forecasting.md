@@ -60,10 +60,10 @@ python -m foresight.evaluate_direct --config "configs/$model.yaml" \
 
 ```bash
 RUN_DIR="$Work/outputs/direct_m1/eval_direct/both/full-<时间戳>"
-python -m foresight.export_direct --input-dir "$RUN_DIR" \
+python -m foresight.export_dashboard --input-dir "$RUN_DIR" \
   --experiment-name 261215-v3.1-M1-direct
 ```
 
 B1-Direct 使用 `direct_rgb` 目录和实验名 `261215-v3.1-B1-direct`。已有实验沿用工作台原名。每个模型单独导出，生成的 `$RUN_DIR/dashboard-import.json` 包含 24 条结果，单划分为 12 条。再次导出会替换同名文件。
 
-工作台以 `task=rollout` 归类多时距评测，用 `rollout.mode=direct` 标识直接预测。导入预览应显示「直接预测」。[内网 Agent 导出提示词](https://event-rgb-experiments.hanzhonghui0816.chatgpt.site/help#direct-prompt)
+工作台以 `task=rollout` 归类多时距评测，用 `rollout.mode=direct` 标识直接预测。导入预览应显示「直接预测」。[内网 Agent 导出提示词](https://event-rgb-experiments.hanzhonghui0816.chatgpt.site/help#export-prompt)
