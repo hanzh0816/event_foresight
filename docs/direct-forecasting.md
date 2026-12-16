@@ -50,6 +50,20 @@ python -m foresight.evaluate_direct --config "configs/$model.yaml" \
 
 默认加载一次模型，依次评测 val 和 test，结果保存在 `$root/eval_direct/both/full-<时间戳>/` 下的 `val/` 和 `test/`。指定 `--output-dir` 时请使用新目录。单独评测可选 `--split val`、`--split test` 或 `--split train`，结果直接写入本次输出目录。检查流程可加 `--max-samples 8 --batch-size 2 --workers 0`。
 
-每个划分沿用四档共同起点与相同的运动分组。每个起点只编码一次历史，四个查询之间不回填预测结果。每个时距分别计算全集、高动态和非匀速 Top 20% 的检测与特征指标。每个划分保存 `inventory.json`、四份预测缓存和 `metrics.json`，其中 `mode` 为 `direct`。AP 和 AR 取值为 0–1。当前工作台的 Rollout 导出不接受 Direct 结果。
+每个划分沿用四档共同起点与相同的运动分组。每个起点只编码一次历史，四个查询之间不回填预测结果。每个时距分别计算全集、高动态和非匀速 Top 20% 的检测与特征指标。每个划分保存 `inventory.json`、四份预测缓存和 `metrics.json`，其中 `mode` 为 `direct`。AP 和 AR 取值为 0–1。
 
 在 Python 中用 `load_pipeline(config)` 加载配置中指定的预测器和检测头。`model.direct_features(rgb, events)` 返回四个时距的特征，形状为 `[B,4,2048,768]`。仅查询 +150 ms 可调用 `model.direct_features(rgb, events, horizon_steps=3, last_only=True)[:, 0]`。RGB-only 的 `events` 取 `None`。
+
+## 从已有评测导出到工作台
+
+将 `RUN_DIR` 设为 `evaluate_direct` 输出的 `Completed` 目录。默认评测目录包含 `val/metrics.json` 和 `test/metrics.json`，单划分目录直接包含 `metrics.json`。导出只读取这些指标，无需加载模型或重新推理。
+
+```bash
+RUN_DIR="$Work/outputs/direct_m1/eval_direct/both/full-<时间戳>"
+python -m foresight.export_direct --input-dir "$RUN_DIR" \
+  --experiment-name 261215-v3.1-M1-direct
+```
+
+B1-Direct 使用 `direct_rgb` 目录和实验名 `261215-v3.1-B1-direct`。已有实验沿用工作台原名。每个模型单独导出，生成的 `$RUN_DIR/dashboard-import.json` 包含 24 条结果，单划分为 12 条。再次导出会替换同名文件。
+
+工作台以 `task=rollout` 归类多时距评测，用 `rollout.mode=direct` 标识直接预测。导入预览应显示「直接预测」。[内网 Agent 导出提示词](https://event-rgb-experiments.hanzhonghui0816.chatgpt.site/help#direct-prompt)

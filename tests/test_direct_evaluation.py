@@ -11,6 +11,7 @@ from foresight.config import resolve_config_path
 from foresight.data.definitions import DEFAULT_SPLITS
 from foresight.evaluate_direct import main
 from foresight.evaluation import direct
+from foresight.export_direct import main as export_direct
 from foresight.export_rollout import read_results
 from foresight.inference.pipeline import ForecastDetector
 from foresight.timing import ForecastTiming
@@ -86,8 +87,45 @@ model:
                 assert report["metrics"]["AP"] == pytest.approx(1. if h == 1 else 0.)
     with pytest.raises(SystemExit):
         main([*args, "--output-dir", str(output)])
-    with pytest.raises(ValueError, match="Rollout mode"):
+    with pytest.raises(ValueError, match="export_direct"):
         read_results(output)
+
+    def export(directory):
+        return export_direct(["--input-dir", str(directory), "--experiment-name", "B1-Direct"])
+
+    report = export(output)
+    destination = output / "dashboard-import.json"
+    assert report == json.loads(destination.read_text())
+    assert report["experiment_name"] == "B1-Direct"
+    assert str(root) not in destination.read_text()
+    assert len(report["results"]) == 24
+    for split in ("val", "test"):
+        source = json.loads((output / split / "metrics.json").read_text())
+        rows = [r for r in report["results"] if r["split"] == split]
+        assert len(rows) == 12 and rows == export(output / split)["results"]
+        for row in rows:
+            info = row["rollout"]
+            assert row["task"] == "rollout" and info["mode"] == "direct"
+            assert row["config_name"] == row["checkpoint"] == cfg.name
+            assert info["predictorSha256"] == source["assets"]["predictor_checkpoint"]["sha256"]
+            assert info["inventorySha256"] == source["inventory"]["sha256"]
+            original = source["horizons"][str(info["horizonMs"] // 50)][info["subset"]]
+            assert row["metrics"] == original["metrics"] and info["perClass"] == original["per_class"]
+    assert loads == [str(cfg)] and calls == [4, 4]
+
+    # Do not relabel a different inference path or overwrite an earlier good export.
+    path = output / "test/metrics.json"
+    for mode in ("autoregressive", "future_reference"):
+        path.write_text(json.dumps(dict(source, mode=mode)))
+        with pytest.raises(SystemExit):
+            export(output / "test")
+        with pytest.raises(SystemExit):
+            export(output)
+    del source["assets"]["predictor_checkpoint"]
+    path.write_text(json.dumps(source))
+    with pytest.raises(SystemExit):
+        export(output / "test")
+    assert json.loads(destination.read_text()) == report
 
 
 @pytest.mark.parametrize("with_events", [False, True])

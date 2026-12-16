@@ -36,6 +36,8 @@ python -m foresight.evaluate_direct --config configs/direct_m1.yaml \
   --ckpt "$Work/outputs/direct_m1/checkpoints/best.ckpt"
 ```
 
+已有 Direct 评测可用 `python -m foresight.export_direct --input-dir "$RUN_DIR" --experiment-name "$EXPERIMENT_NAME"` 生成 `dashboard-import.json`。[导出示例](docs/direct-forecasting.md#从已有评测导出到工作台)说明了目录和实验名的选择。
+
 [DSEC 四步 rollout 评测](docs/rollout-evaluation.md) 每次指定一份推理配置和预测器权重，默认一次完成 val、test 的 +50、+100、+150、+200 ms 和三个运动分组。单独评测真实帧检测上界时使用 `python -m foresight.evaluate_rollout --upper-bound`。
 
 ```bash
