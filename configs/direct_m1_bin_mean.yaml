@@ -1,0 +1,5 @@
+# Average the raw counts over the 10 bins of each polarity in each 50 ms window.
+extends: direct_m1.yaml
+output_dir: $Work/outputs/direct_m1_bin_mean
+data:
+  event_bin_mean: true

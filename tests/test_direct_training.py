@@ -126,3 +126,24 @@ def test_direct_recipes_and_resume_boundaries(tmp_path, monkeypatch):
     monkeypatch.setattr("foresight.models.checkpoints.read_checkpoint", lambda path: checkpoint)
     with pytest.raises(ValueError, match="supervision"):
         resume_config(rgb, "next_frame.ckpt", "predictor")
+
+
+def test_direct_bin_mean_changes_only_event_representation_and_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("Work", str(tmp_path))
+    base = load_config("configs/direct_m1.yaml")
+    averaged = load_config("configs/direct_m1_bin_mean.yaml")
+    assert averaged["output_dir"] != base["output_dir"]
+    assert averaged == dict(base, output_dir=averaged["output_dir"],
+                            data=dict(base["data"], event_bin_mean=True))
+
+    cfg = recipe(tmp_path, align_weight=0)
+    cfg["supervision"] = "direct"
+    cfg["data"].update(root=tmp_path, context_frames=4, event_bin_mean=True)
+    task = PredictorTask(cfg, forecaster=FourFrameForecaster())
+    checkpoint = {}
+    task.on_save_checkpoint(checkpoint)
+    assert checkpoint["input_spec"]["events"]["representation"] == "polarity-major-bin-mean-log1p"
+    monkeypatch.setattr("foresight.models.checkpoints.read_checkpoint", lambda path: checkpoint)
+    assert resume_config(averaged, "last.ckpt", "predictor")["data"]["event_bin_mean"]
+    with pytest.raises(ValueError, match="event_bin_mean"):
+        resume_config(base, "last.ckpt", "predictor")

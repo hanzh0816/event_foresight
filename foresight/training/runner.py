@@ -79,6 +79,8 @@ def resume_config(config, checkpoint, stage):
     if stage == "predictor":
         if restored.get("supervision", "next_frame") != config.get("supervision", "next_frame"):
             raise ValueError("Cannot resume across next_frame and direct supervision")
+        if restored["data"].get("event_bin_mean", False) != config["data"].get("event_bin_mean", False):
+            raise ValueError("Cannot change data.event_bin_mean when resuming training")
         # Legacy checkpoints predating the explicit beta setting used 1.0.
         restored["optimization"].setdefault("smooth_l1_beta", 1.0)
     restored["data"]["root"] = config["data"]["root"]

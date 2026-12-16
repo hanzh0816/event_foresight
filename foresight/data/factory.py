@@ -27,6 +27,7 @@ def _dataset_options(config, split, future_rgb, target_only=False):
         cls = EventRGBDataset
         kwargs.update(
             event_bins=data.get("event_bins", 10), event_size=event.get("input_size", (512, 1024)),
+            event_bin_mean=data.get("event_bin_mean", False),
             event_window_us=data.get("event_window_us", 50000),
             event_activity_threshold=data.get("event_activity_threshold", 1),
         )

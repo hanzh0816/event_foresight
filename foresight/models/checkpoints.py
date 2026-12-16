@@ -41,7 +41,8 @@ def input_spec(config, model):
     if config["model"].get("event", {}).get("enabled", False):
         spec["events"] = dict(bins=data.get("event_bins", 10), window_us=50000,
                               input_size=list(config["model"]["event"].get("input_size", [512, 1024])),
-                              representation="polarity-major-count-log1p",
+                              representation=("polarity-major-bin-mean-log1p" if data.get("event_bin_mean")
+                                              else "polarity-major-count-log1p"),
                               coordinates="left_distorted_event",
                               activity_threshold=data.get("event_activity_threshold", 1))
     return spec

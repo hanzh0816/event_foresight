@@ -156,13 +156,17 @@ def test_direct_split_manifests_and_four_frame_targets(rgb_fixture, monkeypatch)
         direct_dataset(config, "train")
 
 
-def test_direct_train_flips_all_targets_and_observed_events_together(event_fixture):
+@pytest.mark.parametrize("bin_mean", [False, True])
+def test_direct_train_flips_all_targets_and_observed_events_together(event_fixture, bin_mean):
     root, path, times = event_fixture
     # Hit a bilinear sampling point so the small test voxel grid retains the events.
     with h5py.File(path / "events/left/events.h5", "r+") as handle:
         handle["events/x"][:] = 44
         handle["events/y"][:] = 37
+        # Make the polarity counts differ between consecutive 50 ms windows.
+        handle["events/p"][::20] = 1
     config = _config(root, event=True)
+    config["data"]["event_bin_mean"] = bin_mean
     with rollout_dataset(config, "train") as evaluation:
         plain = evaluation[0]
     with direct_dataset(config, "train") as train:
@@ -171,6 +175,9 @@ def test_direct_train_flips_all_targets_and_observed_events_together(event_fixtu
     assert flipped["meta"]["event_end_us"] == times[36:40].tolist()
     assert flipped["meta"]["target_timestamps_us"] == times[40:44].tolist()
     assert plain["history_events"].any()
+    bins = plain["history_events"].reshape(4, 2, 10, 32, 64)
+    assert torch.equal(bins, bins[:, :, :1].expand_as(bins)) == bin_mean
+    assert not torch.equal(bins[0], bins[1])
     for key in ("history_rgb", "future_rgb_target", "history_events"):
         torch.testing.assert_close(flipped[key], plain[key].flip(-1))
     assert torch.equal(flipped["event_activity"], plain["event_activity"].reshape(4, 2, 4).flip(-1).flatten(1))

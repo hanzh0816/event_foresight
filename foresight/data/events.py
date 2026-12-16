@@ -11,7 +11,7 @@ from .rgb import RGBDataset, _size, preprocess_rgb
 COORDINATE_FRAME = "left_distorted_event"
 
 
-def events_to_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins=10,
+def events_to_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins=10, bin_mean=False,
                     sensor_size=(HEIGHT, WIDTH), grid_size=(32, 64), activity_threshold=1):
     """Return log-count voxels [2*bins,H,W] and a raw-count patch activity mask.
 
@@ -48,6 +48,10 @@ def events_to_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins=10
     flat = (channels * height + y) * width + x
     counts = np.bincount(flat, minlength=2 * bins * height * width)
     counts = counts.reshape(2 * bins, height, width).astype(np.float32)
+    if bin_mean:
+        # Broadcast each pixel's mean raw count within its own polarity and window.
+        by_polarity = counts.reshape(2, bins, height, width)
+        by_polarity[:] = by_polarity.mean(axis=1, keepdims=True)
     np.log1p(counts, out=counts)
     voxel = torch.from_numpy(counts)
     if (out_height, out_width) != (height, width):
@@ -84,7 +88,7 @@ class EventRGBDataset(RGBDataset):
     the event window or the fixed 50 ms forecast grid.
     """
 
-    def __init__(self, *args, event_bins=10, event_size=(512, 1024),
+    def __init__(self, *args, event_bins=10, event_bin_mean=False, event_size=(512, 1024),
                  event_window_us=50000, event_activity_threshold=1, **kwargs):
         from .event_reader import H5HandleCache
 
@@ -95,6 +99,7 @@ class EventRGBDataset(RGBDataset):
             raise ValueError("v3.1 requires event_window_us=50000")
         require_int(event_activity_threshold, "event_activity_threshold", 1)
         self.event_bins = int(event_bins)
+        self.event_bin_mean = event_bin_mean
         self.event_size = _size(event_size)
         self.event_window_us = event_window_us
         self.event_activity_threshold = int(event_activity_threshold)
@@ -156,7 +161,7 @@ class EventRGBDataset(RGBDataset):
             start = stop - self.event_window_us
             voxel, activity = events_to_voxel(
                 stream.read_events(start, stop), start, stop, self.event_size,
-                bins=self.event_bins, grid_size=self.grid_size,
+                bins=self.event_bins, bin_mean=self.event_bin_mean, grid_size=self.grid_size,
                 activity_threshold=self.event_activity_threshold,
             )
             voxels.append(voxel)

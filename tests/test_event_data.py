@@ -68,6 +68,18 @@ def test_voxel_bins_are_half_open_and_preserve_polarity():
     assert mask.tolist() == [True, False]
 
 
+def test_bin_mean_averages_raw_counts_per_pixel_and_polarity_before_log():
+    events = dict(t=np.array([0, 0, 10, 49, 49, 50]), x=np.array([0, 0, 0, 0, 1, 1]),
+                  y=np.zeros(6, dtype=int), p=np.array([0, 0, 0, 1, 1, 1]))
+    kwargs = dict(sensor_size=(1, 2), grid_size=(1, 2), activity_threshold=2)
+    baseline, mask = events_to_voxel(events, 0, 50, (1, 2), **kwargs)
+    averaged, active = events_to_voxel(events, 0, 50, (1, 2), bin_mean=True, **kwargs)
+    expected = torch.tensor([[0.3, 0.0], [0.1, 0.1]]).log1p()
+    torch.testing.assert_close(averaged[:, 0], expected.repeat_interleave(10, dim=0))
+    torch.testing.assert_close(averaged.expm1().sum(0), baseline.expm1().sum(0))
+    assert active.tolist() == mask.tolist() == [True, False]
+
+
 def test_native_sensor_geometry_is_resized_like_rgb():
     events = dict(t=np.array([0, 1]), x=np.array([0, 3]), y=np.array([0, 1]), p=np.array([0, 1]))
     voxels, mask = events_to_voxel(events, 0, 10, (4, 8), bins=5,

@@ -1,11 +1,12 @@
 # Direct Forecasting
 
-两套训练配置都从随机初始化的 predictor 开始，使用冻结 DINOv2 和同一冻结检测头。检测头参与验证选点。M1-Direct 额外联合训练 RVT-S、FPN 和每层 Event cross-attention。两者不互相依赖。
+各配置都从随机初始化的 predictor 开始，使用冻结 DINOv2 和同一冻结检测头。检测头参与验证选点。M1-Direct 额外联合训练 RVT-S、FPN 和每层 Event cross-attention。
 
 | 训练 | 数据 | 配置 | 输出目录（相对 `$Work`） |
 |---|---|---|---|
 | B1-Direct | RGB | `configs/direct_rgb.yaml` | `outputs/direct_rgb` |
 | M1-Direct | RGB 和历史 Event | `configs/direct_m1.yaml` | `outputs/direct_m1` |
+| M1-Direct 时间分箱消融 | RGB 和窗内均分的历史 Event | `configs/direct_m1_bin_mean.yaml` | `outputs/direct_m1_bin_mean` |
 
 ## 启动
 
@@ -16,7 +17,7 @@ python -m foresight.train --config configs/direct_rgb.yaml
 python -m foresight.train --config configs/direct_m1.yaml
 ```
 
-默认 40 epochs、BF16、AdamW、5% warmup、cosine，predictor 学习率 1e-4，Event encoder 学习率 2e-4。训练使用全部可见 GPU。两套配置共用 `direct_rgb.yaml` 中的批量设置。
+默认 40 epochs、BF16、AdamW、5% warmup、cosine，predictor 学习率 1e-4，Event encoder 学习率 2e-4。训练使用全部可见 GPU。各配置共用 `direct_rgb.yaml` 中的批量设置。
 
 训练和训练内验证每卡每批读取 8 个观测起点，每个 DataLoader 使用 16 个 worker。默认 `optimization.accumulation_steps: 1`，8 卡每次更新使用 64 个起点，共监督 256 个未来时刻。若使用 4 卡，将累积步数设为 2 即可保持全局 batch 64。独立评测使用 `evaluation.batch_size`，默认为 1。
 
@@ -53,6 +54,22 @@ python -m foresight.evaluate_direct --config "configs/$model.yaml" \
 每个划分沿用四档共同起点与相同的运动分组。每个起点只编码一次历史，四个查询之间不回填预测结果。每个时距分别计算全集、高动态和非匀速 Top 20% 的检测与特征指标。每个划分保存 `inventory.json`、四份预测缓存和 `metrics.json`，其中 `mode` 为 `direct`。AP 和 AR 取值为 0–1。
 
 在 Python 中用 `load_pipeline(config)` 加载配置中指定的预测器和检测头。`model.direct_features(rgb, events)` 返回四个时距的特征，形状为 `[B,4,2048,768]`。仅查询 +150 ms 可调用 `model.direct_features(rgb, events, horizon_steps=3, last_only=True)[:, 0]`。RGB-only 的 `events` 取 `None`。
+
+保留四份预测缓存即可做[四时距交叉评测](cross-horizon.md)，检查固定 GT 时预测时距对 AP、AP75 的影响。
+
+## M1-Direct 时间分箱消融
+
+该实验检验每个 50 ms 窗口内的 5 ms 分箱信息能带来多少收益。`direct_m1_bin_mean.yaml` 继承 `direct_m1.yaml`，只改变 `data.event_bin_mean` 和输出目录。每个窗口、像素和极性独立处理，将 10 个时间 bin 的原始计数均值写回这 10 个通道，再做 `log1p` 和原有的空间缩放。压缩前的总计数、极性、四个窗口的先后顺序和活动掩码保持不变。RVT-S 仍接收 20 通道输入。
+
+训练、验证和独立评测都使用同一份消融配置。从头训练，保持与完整 M1-Direct 相同的随机种子、GPU 数、全局 batch、训练轮数和权重选择规则。
+
+```bash
+python -m foresight.train --config configs/direct_m1_bin_mean.yaml
+python -m foresight.evaluate_direct --config configs/direct_m1_bin_mean.yaml \
+  --ckpt "$Work/outputs/direct_m1_bin_mean/checkpoints/best.ckpt"
+```
+
+建议实验名为 `261216-v3.1-M1-direct-bin-mean`，导出时通过 `--experiment-name` 指定。比较每个时距的「完整 M1-Direct − 消融模型」AP 和 AP75，重点看 +150/+200 ms。均分还会改变输入稀疏度和对数压缩后的幅值，分差不能单独归因于事件的先后顺序。
 
 ## 从已有评测导出到工作台
 
