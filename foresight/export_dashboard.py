@@ -1,4 +1,4 @@
-"""Export one completed Rollout evaluation for the dashboard without running inference."""
+"""Export Direct, autoregressive or future-reference metrics to dashboard-import.json."""
 
 import argparse
 import json
@@ -12,10 +12,17 @@ def dashboard_rows(summary):
     """Match the dashboard's rollout import fields without exporting server paths."""
     assets = summary["assets"]
     predictor = assets.get("predictor_checkpoint")
-    expected_mode = "autoregressive" if predictor else "future_reference"
-    if summary["mode"] != expected_mode:
-        raise ValueError("Rollout mode does not match predictor checkpoint")
+    mode = summary["mode"]
+    if mode not in ("direct", "autoregressive", "future_reference"):
+        raise ValueError(f"Unknown prediction mode: {mode!r}")
+    requires_predictor = mode in ("direct", "autoregressive")
+    if bool(predictor) != requires_predictor:
+        raise ValueError("Prediction mode does not match predictor checkpoint")
+    if summary["split"] not in ("train", "val", "test"):
+        raise ValueError("Expected train, val or test metrics")
     total = summary["horizons"]["1"]["all"]["metadata"]["num_samples"]
+    if not 0 < summary["top_fraction"] <= 1 or (summary["max_samples"] is not None and total > summary["max_samples"]):
+        raise ValueError("Invalid group fraction or sample count")
     for h in (1, 2, 3, 4):
         for subset in ("all", "high_motion", "nonuniform"):
             report = summary["horizons"][str(h)][subset]
@@ -26,14 +33,14 @@ def dashboard_rows(summary):
                     or meta["metrics_unit"] != "0-1" or meta["num_missing_prediction_records"]
                     or meta["num_samples"] != expected or meta["num_targets"] != expected
                     or not expected or not meta["num_gt"] or report["metrics"]["AP"] is None):
-                raise ValueError(f"Incomplete rollout: {summary['split']} h{h} {subset}")
+                raise ValueError(f"Incomplete evaluation: {summary['split']} h{h} {subset}")
             yield dict(
                 task="rollout", split=summary["split"], num_samples=expected,
-                config_name=summary["config_name"],
+                config_name=Path(summary["config_name"]).name,
                 checkpoint=Path(predictor["path"]).name if predictor else None,
                 metrics=report["metrics"],
                 rollout=dict(
-                    horizonMs=h * 50, subset=subset, mode=summary["mode"],
+                    horizonMs=h * 50, subset=subset, mode=mode,
                     topFraction=summary["top_fraction"], maxSamples=summary["max_samples"],
                     precision=summary["precision"], numGT=meta["num_gt"], perClass=report["per_class"],
                     inventorySha256=summary["inventory"]["sha256"],
@@ -68,7 +75,7 @@ def read_results(directory):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--input-dir", required=True, help="Output directory of one evaluate_rollout run")
+    parser.add_argument("--input-dir", required=True, help="Output directory of one completed evaluation")
     parser.add_argument("--experiment-name", required=True, help="Experiment name on the dashboard")
     args = parser.parse_args(argv)
     name = args.experiment_name.strip()
@@ -78,7 +85,7 @@ def main(argv=None):
     try:
         results = read_results(directory)
     except (FileNotFoundError, KeyError, ValueError) as error:
-        parser.error(f"Incomplete or invalid rollout in {directory}: {error}")
+        parser.error(f"Incomplete or invalid evaluation in {directory}: {error}")
     report = {"experiment_name": name, "results": results}
     destination = directory / "dashboard-import.json"
     temporary = directory / "dashboard-import.json.tmp"

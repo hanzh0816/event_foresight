@@ -34,11 +34,10 @@ python -m foresight.evaluate_rollout --config configs/evaluate_m1_beta01.yaml \
   --ckpt "$Work/outputs/v31_m1_beta01/checkpoints/best.ckpt"
 ```
 
-将 `RUN_DIR` 设为最后一行 `Completed` 打印的目录。只在导出时指定实验名，生成一份可直接导入工作台的 `dashboard-import.json`。
+Direct、Rollout 和真实帧上界共用一个导出命令。将 `RUN_DIR` 设为评测结束时 `Completed` 打印的目录，`EXPERIMENT_NAME` 设为工作台实验名。命令从 `metrics.json` 读取预测方式，生成 `$RUN_DIR/dashboard-import.json`。
 
 ```bash
-python -m foresight.export_rollout --input-dir "$RUN_DIR" \
-  --experiment-name "261210-v3.1-M1-beta01"
+python -m foresight.export_dashboard --input-dir "$RUN_DIR" --experiment-name "$EXPERIMENT_NAME"
 ```
 
 在仓库目录运行。完整 Event-RGB 模型 M2 直接启动：
