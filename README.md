@@ -36,6 +36,8 @@ python -m foresight.evaluate_direct --config configs/direct_m1.yaml \
   --ckpt "$Work/outputs/direct_m1/checkpoints/best.ckpt"
 ```
 
+[四时距交叉评测与内网 Agent 提示词](docs/cross-horizon.md) 可直接用已有预测框计算 4×4 的 AP 和 AP75 矩阵，无需加载权重。
+
 [DSEC 四步 rollout 评测](docs/rollout-evaluation.md) 每次指定一份推理配置和预测器权重，默认一次完成 val、test 的 +50、+100、+150、+200 ms 和三个运动分组。单独评测真实帧检测上界时使用 `python -m foresight.evaluate_rollout --upper-bound`。
 
 ```bash
