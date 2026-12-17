@@ -1,0 +1,5 @@
+# Initialize only RVT-S, FPN and the Event projection from Event SSL.
+extends: direct_m1.yaml
+output_dir: $Work/outputs/direct_m1_ssl
+model:
+  event_checkpoint: $Work/outputs/v31_event_ssl_pretrain/checkpoints/best.ckpt

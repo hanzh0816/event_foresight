@@ -1,4 +1,4 @@
-"""Historical event histograms in the DSEC detection image coordinate system."""
+"""Historical Event histograms and optional next-window occupancy labels."""
 
 import numpy as np
 import torch
@@ -11,25 +11,13 @@ from .rgb import RGBDataset, _size, preprocess_rgb
 COORDINATE_FRAME = "left_distorted_event"
 
 
-def events_to_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins=10, bin_mean=False,
-                    sensor_size=(HEIGHT, WIDTH), grid_size=(32, 64), activity_threshold=1):
-    """Return log-count voxels [2*bins,H,W] and a raw-count patch activity mask.
-
-    Channels are negative bins followed by positive bins, oldest to newest.
-    The source plane is cam0: dsec-det's remapped/distorted RGB and tracks
-    already share this plane with raw events. Applying rectify_map here would
-    move only the events to camRect0 and break their image correspondence.
-    Resize uses the same full sensor field of view as RGB preprocessing.
-    """
+def _window_coordinates(events, start_us, end_us, bins, sensor_size):
     require_int(start_us, "start_us")
     require_int(end_us, "end_us")
     require_int(bins, "bins", 1)
-    require_int(activity_threshold, "activity_threshold", 1)
     if end_us <= start_us:
         raise ValueError("Event windows require start_us < end_us")
     height, width = _size(sensor_size)
-    out_height, out_width = _size(event_size)
-    grid_height, grid_width = _size(grid_size)
     arrays = {key: np.asarray(events[key]) for key in ("t", "x", "y", "p")}
     if any(value.ndim != 1 for value in arrays.values()):
         raise ValueError("Event arrays must be one-dimensional")
@@ -44,6 +32,36 @@ def events_to_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins=10
     if np.any((x < 0) | (x >= width) | (y < 0) | (y >= height)):
         raise ValueError(f"Event coordinates must lie in the {width}x{height} raw sensor plane")
     temporal_bin = ((t - start_us) * bins) // (end_us - start_us)
+    return temporal_bin, x, y, p
+
+
+def events_to_occupancy(events, start_us, end_us, target_size, *, bins=10, sensor_size=(HEIGHT, WIDTH)):
+    """Binary [bins,2,H,W] occupancy of raw pixel centers before log or resize."""
+    height, width = _size(sensor_size)
+    out_height, out_width = _size(target_size)
+    temporal_bin, x, y, p = _window_coordinates(events, start_us, end_us, bins, sensor_size)
+    target_x = ((2 * x + 1) * out_width) // (2 * width)
+    target_y = ((2 * y + 1) * out_height) // (2 * height)
+    occupancy = np.zeros((bins, 2, out_height, out_width), dtype=np.bool_)
+    occupancy[temporal_bin, p, target_y, target_x] = True
+    return torch.from_numpy(occupancy)
+
+
+def events_to_voxel(events, start_us, end_us, event_size=(512, 1024), *, bins=10, bin_mean=False,
+                    sensor_size=(HEIGHT, WIDTH), grid_size=(32, 64), activity_threshold=1):
+    """Return log-count voxels [2*bins,H,W] and a raw-count patch activity mask.
+
+    Channels are negative bins followed by positive bins, oldest to newest.
+    The source plane is cam0: dsec-det's remapped/distorted RGB and tracks
+    already share this plane with raw events. Applying rectify_map here would
+    move only the events to camRect0 and break their image correspondence.
+    Resize uses the same full sensor field of view as RGB preprocessing.
+    """
+    require_int(activity_threshold, "activity_threshold", 1)
+    height, width = _size(sensor_size)
+    out_height, out_width = _size(event_size)
+    grid_height, grid_width = _size(grid_size)
+    temporal_bin, x, y, p = _window_coordinates(events, start_us, end_us, bins, sensor_size)
     channels = p * bins + temporal_bin
     flat = (channels * height + y) * width + x
     counts = np.bincount(flat, minlength=2 * bins * height * width)
@@ -89,7 +107,7 @@ class EventRGBDataset(RGBDataset):
     """
 
     def __init__(self, *args, event_bins=10, event_bin_mean=False, event_size=(512, 1024),
-                 event_window_us=50000, event_activity_threshold=1, **kwargs):
+                 event_window_us=50000, event_activity_threshold=1, event_target_size=None, **kwargs):
         from .event_reader import H5HandleCache
 
         require_int(event_bins, "event_bins", 1)
@@ -101,6 +119,7 @@ class EventRGBDataset(RGBDataset):
         self.event_bins = int(event_bins)
         self.event_bin_mean = event_bin_mean
         self.event_size = _size(event_size)
+        self.event_target_size = _size(event_target_size) if event_target_size is not None else None
         self.event_window_us = event_window_us
         self.event_activity_threshold = int(event_activity_threshold)
         self._event_streams = {}
@@ -132,9 +151,11 @@ class EventRGBDataset(RGBDataset):
             for end in ends:
                 first = end - self.context_frames + 1
                 start_us, end_us = int(times[first]) - self.event_window_us, int(times[end])
+                if self.event_target_size is not None:
+                    end_us += self.event_window_us
                 if start_us < available_start or end_us > available_end:
                     raise WindowUnavailableError(
-                        f"{name}:{end}: historical event windows [{start_us}, {end_us}) "
+                        f"{name}:{end}: requested event windows [{start_us}, {end_us}) "
                         f"exceed stream coverage [{available_start}, {available_end}); "
                         "RGB inventory is unchanged. Provide the complete recording."
                     )
@@ -156,11 +177,15 @@ class EventRGBDataset(RGBDataset):
         times = self.timestamps[name][end - self.context_frames + 1:end + 1]
         stream = self._stream(name)
         voxels, activities = [], []
+        observed = {}
         for timestamp in times:
             stop = int(timestamp)
             start = stop - self.event_window_us
+            raw = stream.read_events(start, stop)
+            if self.event_target_size is not None:
+                observed[start] = raw
             voxel, activity = events_to_voxel(
-                stream.read_events(start, stop), start, stop, self.event_size,
+                raw, start, stop, self.event_size,
                 bins=self.event_bins, bin_mean=self.event_bin_mean, grid_size=self.grid_size,
                 activity_threshold=self.event_activity_threshold,
             )
@@ -168,10 +193,24 @@ class EventRGBDataset(RGBDataset):
             activities.append(activity)
         sample["history_events"] = torch.stack(voxels)
         sample["event_activity"] = torch.stack(activities)
+        if self.event_target_size is not None:
+            targets = []
+            for timestamp in times:
+                start = int(timestamp)
+                stop = start + self.event_window_us
+                # All windows are 50 ms. With timestamp jitter the next observed
+                # window can start at a different time, so read the exact interval.
+                raw = observed[start] if start in observed else stream.read_events(start, stop)
+                targets.append(events_to_occupancy(raw, start, stop, self.event_target_size, bins=self.event_bins))
+            sample["future_event_target"] = torch.stack(targets)
+            sample["meta"].update(future_event_start_us=times.tolist(),
+                                  future_event_end_us=(times + self.event_window_us).tolist())
         if sample["meta"]["horizontal_flipped"]:
             sample["history_events"] = sample["history_events"].flip(-1)
             sample["event_activity"] = sample["event_activity"].reshape(
                 self.context_frames, *self.grid_size).flip(-1).flatten(1)
+            if self.event_target_size is not None:
+                sample["future_event_target"] = sample["future_event_target"].flip(-1)
         sample["meta"].update(
             event_start_us=(times - self.event_window_us).tolist(),
             event_end_us=times.tolist(), coordinate_frame=COORDINATE_FRAME,

@@ -207,7 +207,7 @@ class RGBDataset:
 def collate_rgb(samples):
     batch = {"targets": [sample["target"] for sample in samples],
              "meta": [sample["meta"] for sample in samples]}
-    for key in ("history_rgb", "future_rgb_target", "history_events", "event_activity"):
+    for key in ("history_rgb", "future_rgb_target", "history_events", "event_activity", "future_event_target"):
         present = [key in sample for sample in samples]
         if any(present) and not all(present):
             raise ValueError(f"Cannot mix samples with and without {key}")

@@ -124,20 +124,23 @@ def load_config(filename, _seen=None):
         raise ValueError("The unchanged DSEC protocol requires frame_interval_s=0.05")
     if not isinstance(model.get("predictor", {}), dict):
         raise ValueError("model.predictor must be a mapping")
-    unknown_model_keys = model.keys() - {"encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint", "detector_checkpoint", "predictor", "event"}
+    checkpoints = ("encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint",
+                   "detector_checkpoint", "event_checkpoint")
+    unknown_model_keys = model.keys() - {*checkpoints, "predictor", "event", "event_decoder"}
     if unknown_model_keys:
         raise ValueError(f"Unsupported model configuration fields: {sorted(unknown_model_keys)}")
     if runtime["precision"] not in ("bf16-mixed", "32-true"):
         raise ValueError("precision must be bf16-mixed or 32-true")
     for container, keys in ((data, ("root",)),
-                            (model, ("encoder_checkpoint", "predictor_checkpoint", "rgb_checkpoint", "detector_checkpoint")),
+                            (model, checkpoints),
                             (config, ("output_dir",)),
                             (config["evaluation"], ("manifest", "output"))):
         for key in keys:
             if container.get(key):
                 container[key] = str(resolve_path(container[key]))
-    if model.get("predictor_checkpoint") and model.get("rgb_checkpoint"):
-        raise ValueError("Choose predictor_checkpoint or rgb_checkpoint, not both")
+    initializers = ("predictor_checkpoint", "rgb_checkpoint", "event_checkpoint")
+    if sum(bool(model.get(key)) for key in initializers) > 1:
+        raise ValueError("Choose only one of predictor_checkpoint, rgb_checkpoint or event_checkpoint")
     event = model.get("event", {})
     if not isinstance(event, dict):
         raise ValueError("model.event must be a mapping")

@@ -7,6 +7,8 @@
 | B1-Direct | RGB | `configs/direct_rgb.yaml` | `outputs/direct_rgb` |
 | M1-Direct | RGB 和历史 Event | `configs/direct_m1.yaml` | `outputs/direct_m1` |
 | M1-Direct 时间分箱消融 | RGB 和窗内均分的历史 Event | `configs/direct_m1_bin_mean.yaml` | `outputs/direct_m1_bin_mean` |
+| M1-Direct SSL | RGB 和历史 Event，加载预训练 Event 编码器 | `configs/direct_m1_ssl.yaml` | `outputs/direct_m1_ssl` |
+| M1-Direct SSL+aux | 同上，另用下一窗口的事件占用标签 | `configs/direct_m1_ssl_aux.yaml` | `outputs/direct_m1_ssl_aux` |
 
 ## 启动
 
@@ -25,7 +27,7 @@ python -m foresight.train --config configs/direct_m1.yaml
 
 ## 模型与训练目标
 
-`supervision: direct` 固定观测截止时刻为末帧，输入四张历史 RGB 和可选的四段历史 Event。四个目标 query 分别位于 +50、+100、+150、+200 ms，只读取历史 K/V，空间注意力在各自目标帧内计算。所有目标 RGB 只供冻结 DINO 生成监督，未来 Event 不读取。训练按样本、四个时距、patch 和通道平均 SmoothL1，默认 β=0.1。没有对齐或检测损失。
+`supervision: direct` 固定观测截止时刻为末帧，输入四张历史 RGB 和可选的四段历史 Event。四个目标 query 分别位于 +50、+100、+150、+200 ms，只读取历史 K/V，空间注意力在各自目标帧内计算。所有目标 RGB 只供冻结 DINO 生成监督。仅 SSL+aux 的训练和训练内验证读取后续 Event 作为标签。RGB 预测损失按样本、四个时距、patch 和通道平均 SmoothL1，默认 β=0.1。没有对齐或检测损失。
 
 训练保持 `stage: predictor`。省略 `supervision` 仍训练原有的四个移位下一帧目标。两种监督不能混用 `--resume`。新训练显式设置 `optimization.smooth_l1_beta` 可覆盖默认值。
 
@@ -70,6 +72,38 @@ python -m foresight.evaluate_direct --config configs/direct_m1_bin_mean.yaml \
 ```
 
 建议实验名为 `261216-v3.1-M1-direct-bin-mean`，导出时通过 `--experiment-name` 指定。比较每个时距的「完整 M1-Direct − 消融模型」AP 和 AP75，重点看 +150/+200 ms。均分还会改变输入稀疏度和对数压缩后的幅值，分差不能单独归因于事件的先后顺序。
+
+<a id="event-ssl"></a>
+
+## M1-Direct 的 Event SSL 初始化与辅助监督
+
+两组实验都继承有序分箱的 `direct_m1.yaml`，共用 `$Work/outputs/v31_event_ssl_pretrain/checkpoints/best.ckpt`。这是 `codex/event-future-ssl` 上 `configs/event_ssl_pretrain.yaml` 训练的第一阶段权重，checkpoint 中的 `stage` 应为 `event_ssl`。若文件位置不同，只需修改 `direct_m1_ssl.yaml` 中的 `model.event_checkpoint`。新训练不传 `--resume`。
+
+- **SSL** 加载并微调 RVT-S、FPN 和输出投影。预测器和融合层随机初始化，只优化四时距平均 RGB 预测损失。
+- **SSL+aux** 额外加载同一 checkpoint 中的 Event Decoder。它逐帧读取预测器已使用的 RVT 特征，预测每个历史时间戳 `t_i` 后 `[t_i, t_i + 50 ms)` 内的事件占用。标签由原始事件生成，形状为 `[B,4,10,2,128,256]`，两个极性依次为负、正。最晚的标签止于观测截止时刻后 50 ms。预测器始终只接收历史输入。
+
+辅助损失在每个样本和历史时刻内分别对正负样本求 focal loss 均值，取实际存在的类别均值，再对样本和时间求平均。默认 γ=2，总损失为 `prediction_loss + 0.1 × event_future_loss`。辅助梯度更新 Event 编码器及 Decoder，Decoder 与预测器共用 1e-4 的学习率。训练内验证单独报告 `val_event_future_loss`，仍以四时距平均 `val_AP` 选点。
+
+在内网环境中运行以下测试。测试使用小型模型和合成数据，正式训练时才读取真实的预训练权重。
+
+```bash
+python -m pytest -q tests/test_direct_ssl.py tests/test_direct_training.py \
+  tests/test_rollout_data.py tests/test_direct_evaluation.py
+```
+
+两组实验分别执行以下训练和评测命令。续训时给对应的训练命令追加 `--resume "$Work/outputs/<模型目录>/checkpoints/last.ckpt"`。续训从完整 checkpoint 恢复，不再读取预训练文件。独立评测只加载训练好的预测模型和共享检测头，不构造辅助 Decoder 或未来 Event 标签。
+
+```bash
+python -m foresight.train --config configs/direct_m1_ssl.yaml
+python -m foresight.evaluate_direct --config configs/direct_m1_ssl.yaml \
+  --ckpt "$Work/outputs/direct_m1_ssl/checkpoints/best.ckpt"
+
+python -m foresight.train --config configs/direct_m1_ssl_aux.yaml
+python -m foresight.evaluate_direct --config configs/direct_m1_ssl_aux.yaml \
+  --ckpt "$Work/outputs/direct_m1_ssl_aux/checkpoints/best.ckpt"
+```
+
+建议导出实验名分别用 `261217-v3.1-M1-direct-ssl` 和 `261217-v3.1-M1-direct-ssl-aux`。比较 SSL 与 M1-Direct，衡量包含额外预训练预算的整体收益。比较 SSL+aux 与 SSL，检验相同初始化下继续监督下一窗口事件占用的效果。
 
 ## 从已有评测导出到工作台
 

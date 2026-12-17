@@ -185,3 +185,53 @@ def test_direct_train_flips_all_targets_and_observed_events_together(event_fixtu
         torch.testing.assert_close(target["boxes"][:, 0], 1 - expected["boxes"][:, 0])
         torch.testing.assert_close(target["boxes"][:, 1:], expected["boxes"][:, 1:])
         assert torch.equal(target["labels"], expected["labels"])
+
+
+def test_aux_uses_exact_next_windows_only_during_training_and_validation(event_fixture, monkeypatch):
+    from foresight.data.event_reader import EventStream
+
+    root, path, times = event_fixture
+    # A real following frame may be slightly late. Its input window cannot
+    # substitute for the preceding state's fixed-duration label.
+    times[37] += 300
+    np.savetxt(path / "images/timestamps.txt", times, fmt="%d")
+    monkeypatch.setitem(DEFAULT_SPLITS, "val", ("seq",))
+    config = _config(root, event=True)
+    config["optimization"] = {"event_future_weight": 0.1}
+    config["model"]["event_decoder"] = {"target_size": [8, 16]}
+    read = EventStream.read_events
+    calls = []
+
+    def record(stream, start, stop):
+        calls.append((start, stop))
+        return read(stream, start, stop)
+
+    monkeypatch.setattr(EventStream, "read_events", record)
+    history = [(t - 50_000, t) for t in times[36:40]]
+    labels = [(t, t + 50_000) for t in times[36:40]]
+    with rollout_dataset(config, "val") as evaluation:
+        ids = evaluation.sample_ids
+        sample = evaluation[0]
+        assert calls == history
+        assert "future_event_target" not in sample
+    calls.clear()
+    with direct_dataset(config, "val") as val:
+        assert val.sample_ids == ids
+        plain = val[0]
+        assert set(calls) == set(history + labels)
+        assert len(calls) == len(set(calls))
+        assert plain["meta"]["future_event_start_us"] == times[36:40].tolist()
+        assert plain["meta"]["future_event_end_us"] == (times[36:40] + 50_000).tolist()
+        torch.testing.assert_close(plain["history_events"], sample["history_events"])
+        target = plain["future_event_target"]
+        assert target.dtype == torch.bool and target.shape == (4, 10, 2, 8, 16)
+        # Fixture events alternate polarities exactly every 5 ms at pixel (40,40).
+        assert target.sum() == 40
+        assert target[0, 0, 0, 0, 1] and target[1, 0, 1, 0, 1]
+    with direct_dataset(config, "train") as train:
+        batch = collate_rollout([train[0], train[1]])
+        assert batch["future_event_target"].shape == (2, 4, 10, 2, 8, 16)
+        torch.testing.assert_close(batch["future_event_target"][0], target.flip(-1))
+    config["optimization"]["event_future_weight"] = 0
+    with direct_dataset(config, "val") as baseline:
+        assert "future_event_target" not in baseline[0]

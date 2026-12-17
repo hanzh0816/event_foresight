@@ -69,8 +69,11 @@ def _four_step_dataset(config, split, *, future_rgb, **overrides):
 
 
 def direct_dataset(config, split):
-    """Use all four RGB targets, the configured split manifest and train-only flips."""
-    return _four_step_dataset(config, split, future_rgb=True)
+    """Only the auxiliary training recipe needs next-window Event labels."""
+    options = {}
+    if config.get("optimization", {}).get("event_future_weight", 0) > 0:
+        options["event_target_size"] = config["model"]["event_decoder"]["target_size"]
+    return _four_step_dataset(config, split, future_rgb=True, **options)
 
 
 def rollout_dataset(config, split, *, sample_ids=None, future_rgb=True):

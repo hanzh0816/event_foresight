@@ -26,7 +26,7 @@ class PredictorTask(_ForecastTask):
             if config["data"].get("context_frames", 4) != 4:
                 raise ValueError("Direct training requires four observed frames")
             if config["optimization"].get("align_weight", 0):
-                raise ValueError("Direct training uses only prediction loss; set align_weight to zero")
+                raise ValueError("Direct training requires align_weight to be zero")
         super().__init__(config, forecaster=forecaster)
         self.direct = supervision == "direct"
         self.horizons = HORIZONS if self.direct else (1,)
@@ -59,6 +59,27 @@ class PredictorTask(_ForecastTask):
         self.align_cosine_weight = options.get("align_cosine_weight", 0.2)
         if any(not math.isfinite(x) or x < 0 for x in (self.align_weight, self.align_cosine_weight)):
             raise ValueError("Alignment weights must be finite and nonnegative")
+        self.event_future_weight = options.get("event_future_weight", 0.0)
+        self.event_focal_gamma = options.get("event_focal_gamma", 2.0)
+        if any(not math.isfinite(x) or x < 0 for x in (self.event_future_weight, self.event_focal_gamma)):
+            raise ValueError("Event loss weight and focal gamma must be finite and nonnegative")
+        self.event_decoder = None
+        initializer = config["model"].get("event_checkpoint")
+        if initializer or self.event_future_weight:
+            encoder = getattr(self.forecaster, "event_encoder", None)
+            if not self.direct or encoder is None or options.get("rgb_finetune"):
+                raise ValueError("Event SSL requires Direct training with an Event encoder and a fresh predictor")
+            if self.event_future_weight:
+                from ..models.event_decoder import EventFutureDecoder
+                # Do not change data-loader seeds when adding a pretrained decoder.
+                with torch.random.fork_rng(devices=[]):
+                    self.event_decoder = EventFutureDecoder(
+                        feature_dim=encoder.feature_dim, grid_size=encoder.output_grid,
+                        bins=config["data"].get("event_bins", 10), **config["model"]["event_decoder"])
+            if initializer:
+                from ..models.checkpoints import load_event_initializer
+                load_event_initializer(encoder, initializer, events=self.input_spec["events"],
+                                       decoder=self.event_decoder)
         self.train()
         self.validation_totals = None
 
@@ -66,12 +87,17 @@ class PredictorTask(_ForecastTask):
         super().on_save_checkpoint(checkpoint)
         if self.detector is not None:
             checkpoint["detector_architecture"] = deepcopy(self.detector.architecture)
+        if self.event_decoder is not None:
+            checkpoint["event_decoder_architecture"] = deepcopy(self.event_decoder.architecture)
 
     def on_load_checkpoint(self, checkpoint):
         super().on_load_checkpoint(checkpoint)
         expected = self.detector.architecture if self.detector is not None else None
         if checkpoint.get("detector_architecture") != expected:
             raise ValueError("Frozen validation head differs from the resume checkpoint")
+        decoder = self.event_decoder.architecture if self.event_decoder is not None else None
+        if checkpoint.get("event_decoder_architecture") != decoder:
+            raise ValueError("Event decoder differs from the resume checkpoint")
 
     def train(self, mode=True):
         super().train(mode)
@@ -114,7 +140,7 @@ class PredictorTask(_ForecastTask):
         return self._predict(self._encode_history(history_rgb), history_events)[0]
 
     def feature_outputs(self, batch):
-        from .losses import event_alignment_loss
+        from .losses import event_alignment_loss, event_future_loss
         if "future_rgb_target" not in batch:
             raise ValueError("Predictor training requires a separate future_rgb_target")
         history = self._encode_history(batch["history_rgb"])
@@ -136,6 +162,11 @@ class PredictorTask(_ForecastTask):
             loss = per_h.mean()
             losses = {f"h{50*h}": value for h, value in zip(HORIZONS, per_h.unbind())}
             losses.update(prediction=loss, total=loss)
+            if self.event_decoder is not None:
+                # Decode the same causal RVT states used by all four RGB queries.
+                event_loss = event_future_loss(self.event_decoder(event_features),
+                                               batch["future_event_target"], gamma=self.event_focal_gamma)
+                losses.update(event_future=event_loss, total=loss + self.event_future_weight * event_loss)
             return losses, prediction, target
         pred_loss = F.smooth_l1_loss(prediction.float(), target.float(), beta=self.smooth_l1_beta)
         align = pred_loss.new_zeros(())
@@ -167,6 +198,8 @@ class PredictorTask(_ForecastTask):
     def on_validation_epoch_start(self):
         self.loss_keys = (["prediction", "total"] + [f"h{50*h}" for h in self.horizons]
                           if self.direct else ["prediction", "alignment", "total"])
+        if self.event_decoder is not None:
+            self.loss_keys.append("event_future")
         self.validation_totals = torch.zeros(len(self.loss_keys) + 1, device=self.device, dtype=torch.float64)
         self.region_totals = torch.zeros(len(self.horizons), 3, 3, device=self.device, dtype=torch.float64)
         self.validation_predictions = {h: [] for h in self.horizons}
@@ -208,6 +241,8 @@ class PredictorTask(_ForecastTask):
         metadata = dict(num_samples=int(count), stage=self.stage, input_spec=self.input_spec,
                         supervision="direct" if self.direct else "all_shifted_next_frames",
                         smooth_l1_beta=self.smooth_l1_beta, align_weight=self.align_weight)
+        if self.event_decoder is not None:
+            metadata.update(event_future_weight=self.event_future_weight, event_focal_gamma=self.event_focal_gamma)
         self.last_report = {"metrics": metrics, "metadata": metadata}
 
         horizons = {}

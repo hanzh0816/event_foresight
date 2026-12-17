@@ -74,6 +74,22 @@ def load_predictor(predictor, filename, *, forecaster=None):
     return saved
 
 
+def load_event_initializer(encoder, filename, *, events, decoder=None):
+    """Transfer the first-stage Event SSL weights without touching the predictor."""
+    saved = read_checkpoint(filename)
+    if saved.get("foresight_format") != TRAINING_FORMAT or saved.get("stage") != "event_ssl":
+        raise ValueError("event_checkpoint must be a first-stage Event SSL checkpoint")
+    if saved.get("event_encoder_architecture") != encoder.architecture:
+        raise ValueError("Event initializer and configured RVT architectures differ")
+    if saved.get("input_spec", {}).get("events") != events:
+        raise ValueError("Event initializer uses a different input representation")
+    encoder.load_state_dict(component_state(saved, "event_encoder."), strict=True)
+    if decoder is not None:
+        if saved.get("event_decoder_architecture") != decoder.architecture:
+            raise ValueError("Event initializer and auxiliary decoder architectures differ")
+        decoder.load_state_dict(component_state(saved, "event_decoder."), strict=True)
+
+
 def validate_encoder(saved, forecaster):
     expected = forecaster.encoder.state_dict()
     # Both training stages save the same encoder component under their owner.

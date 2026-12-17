@@ -1,0 +1,10 @@
+# Continue next-window occupancy supervision with the pretrained decoder.
+extends: direct_m1_ssl.yaml
+output_dir: $Work/outputs/direct_m1_ssl_aux
+model:
+  event_decoder:
+    hidden_dim: 128
+    target_size: [128, 256]
+optimization:
+  event_future_weight: 0.1
+  event_focal_gamma: 2.0

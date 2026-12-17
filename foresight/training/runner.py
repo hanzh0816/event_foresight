@@ -81,6 +81,9 @@ def resume_config(config, checkpoint, stage):
             raise ValueError("Cannot resume across next_frame and direct supervision")
         if restored["data"].get("event_bin_mean", False) != config["data"].get("event_bin_mean", False):
             raise ValueError("Cannot change data.event_bin_mean when resuming training")
+        saved_aux = bool(restored["optimization"].get("event_future_weight"))
+        if saved_aux != bool(config["optimization"].get("event_future_weight")):
+            raise ValueError("Cannot switch Event auxiliary supervision on or off when resuming training")
         # Legacy checkpoints predating the explicit beta setting used 1.0.
         restored["optimization"].setdefault("smooth_l1_beta", 1.0)
     restored["data"]["root"] = config["data"]["root"]
@@ -97,6 +100,7 @@ def resume_config(config, checkpoint, stage):
     restored["model"]["encoder_checkpoint"] = config["model"]["encoder_checkpoint"]
     restored["model"]["predictor_checkpoint"] = None
     restored["model"]["rgb_checkpoint"] = None
+    restored["model"].pop("event_checkpoint", None)
     # A full predictor checkpoint owns its validation head. Do not retain a
     # previous server's external path or add a head from the current defaults.
     restored["model"]["detector_checkpoint"] = None
@@ -124,7 +128,8 @@ def run(config, *, stage=None, resume=None, output_dir=None, max_steps=None, epo
         raise ValueError("stage must be predictor or detector")
     if not resume and config.get("resume_overrides"):
         raise ValueError("resume_overrides requires --resume")
-    if stage == "detector" and any(config["model"].get(key) for key in ("predictor_checkpoint", "rgb_checkpoint")):
+    if stage == "detector" and any(config["model"].get(key) for key in
+                                   ("predictor_checkpoint", "rgb_checkpoint", "event_checkpoint")):
         raise ValueError("The shared detector trains on real DINO features and does not take a predictor initializer")
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required; expose GPUs through CUDA_VISIBLE_DEVICES")
