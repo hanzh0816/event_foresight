@@ -16,6 +16,7 @@ def dataset_from_config(config, split, future_rgb=False, *, target_only=False,
         output_stride = event.get("output_stride", 16)
         kwargs = dict(
             root=data["root"], split=split, context_frames=data.get("context_frames", 4),
+            horizon_steps=config.get("event_ssl", {}).get("horizon_steps", 1),
             stride=data.get(f"{split}_stride", data.get("stride", 1)),
             sequences=data.get(f"{split}_sequences"), sample_ids=data.get(f"{split}_sample_ids"),
             tolerance_us=data.get("tolerance_us", 1000),

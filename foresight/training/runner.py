@@ -79,6 +79,8 @@ def resume_config(config, checkpoint, stage):
     if saved.get("foresight_format") != CHECKPOINT_FORMAT or saved.get("stage") != stage:
         raise ValueError("--resume must be a full training checkpoint from the same stage")
     restored = deepcopy(saved["config"])
+    if stage == "event_ssl" and restored.get("event_ssl") != config.get("event_ssl"):
+        raise ValueError("Cannot change Event SSL supervision when resuming training")
     restored["data"]["root"] = config["data"]["root"]
     for key in ("num_workers", "prefetch_factor", "persistent_workers"):
         if key in config["data"]:

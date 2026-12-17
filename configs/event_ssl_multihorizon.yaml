@@ -1,0 +1,9 @@
+# Decode four successive 50 ms windows from the last observed RVT state.
+extends: event_ssl_pretrain.yaml
+output_dir: $Work/outputs/event_ssl_multihorizon
+event_ssl:
+  supervision: direct
+  horizon_steps: 4
+data:
+  batch_size: 8
+  num_workers: 16

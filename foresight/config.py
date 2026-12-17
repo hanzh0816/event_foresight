@@ -158,6 +158,13 @@ def load_config(filename, _seen=None):
     elif model.get("rgb_checkpoint"):
         raise ValueError("rgb_checkpoint initializes an Event-RGB model")
     ssl_stage = config.get("stage") == "event_ssl"
+    if "event_ssl" in config:
+        ssl = config["event_ssl"]
+        if not ssl_stage or not isinstance(ssl, dict) or ssl.get("supervision") != "direct":
+            raise ValueError("event_ssl options require stage event_ssl and direct supervision")
+        steps = ssl.get("horizon_steps")
+        if data["context_frames"] != 4 or type(steps) is not int or steps != 4:
+            raise ValueError("Direct Event SSL requires four history windows and four future windows")
     options = config["optimization"]
     event_weight = options.get("event_future_weight", 0.0)
     focal_gamma = options.get("event_focal_gamma", 2.0)

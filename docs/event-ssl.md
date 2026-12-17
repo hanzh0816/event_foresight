@@ -2,9 +2,26 @@
 
 实现分支 `codex/event-future-ssl`，基于 `codex/event-rgb-v31@403ad5c`，包含 HDF5 Dataset 缓存优化。保留 v3.1 的 RVT-S、FPN、768 维接口和双路 Cross-Attention，在 RVT 输出上增加训练用的未来 Event decoder。新配置均关闭 M2 的历史 RGB alignment。
 
-实现日期：2026-12-03。2026-12-04 已完成真实 DSEC 数据的短程训练、两卡 DDP、权重迁移及恢复验证，记录见文末。下面的超参数是实验起点，尚无收敛或 AP 结果。
+2026-12-04 的真实 DSEC 短程训练、两卡 DDP、权重迁移和恢复验证仅覆盖原有单窗口方法，记录见文末。
 
-## 训练路径
+## Multi-horizon Event SSL
+
+在 `codex/event-future-ssl` 分支的仓库根目录运行。两个阶段共用同一个绝对路径 `$Work`，预训练只读取 `$Work/DSEC` 中的时间戳和左相机事件。
+
+```bash
+python -m pytest -q tests/test_event_ssl_multihorizon.py
+python -m foresight.train --config configs/event_ssl_multihorizon.yaml
+```
+
+预训练使用固定的 train 和 val 序列，按帧枚举起点，保留历史与未来连续且事件流完整覆盖的样本。四个历史窗分别在各自时间戳结束，宽度均为 50 ms。以最后一个时间戳 t 为界，一次读取 [t, t+200 ms) 内的事件作为标签，依次切成 4 个互不重叠的 50 ms 窗口。每窗含 10 个 5 ms 分箱，每个分箱区分负、正极性。训练时同步水平翻转输入和标签。
+
+RVT-S 依次处理四个历史窗。空间解码器只接收末状态，末层卷积一次输出 80 通道，重排为 `[B,4,10,2,128,256]`。沿用正负类平衡的 focal loss（γ=2），在每个样本和未来窗口内独立计算，随后等权平均。默认训练 20 轮，每张 GPU 的 batch size 为 8，数据加载使用 16 个 worker，梯度累积步数为 1。
+
+输出目录为 `$Work/outputs/event_ssl_multihorizon`。每次验证把逐时距指标和 `cross_horizon` 矩阵写入 `validation_history.jsonl`，`metrics_val.json` 只保留最近一次。矩阵行是预测窗，列是真实窗，按结束时距 50、100、150、200 ms 排列。比较 `focal_loss`（越低越好）和 `iou`（越高越好）时，固定真实窗查看对应预测是否最优。按四个对角元素的平均 focal loss（`metrics.event_future_loss`）选择 `checkpoints/best.ckpt`。
+
+预训练结束后切换到 `codex/direct-event-ssl`，使用 `configs/direct_m1_ssl_multihorizon.yaml`。该配置自动读取上述最佳权重，只迁移并微调 RVT-S、FPN 和 768 维投影。Direct 预测器读取全部四个历史状态，不使用事件解码器或辅助损失。微调、评测和导出命令见该分支的 `docs/direct-forecasting.md`。
+
+## 原有单窗口训练路径
 
 可以先直接运行 M1＋Event 辅助监督，比较新增目标的效果。Event-only 预训练是另一个入口，完成后再分别比较微调时是否保留 Event loss。
 

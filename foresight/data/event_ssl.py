@@ -1,4 +1,4 @@
-"""Event-only next-window supervision on continuous, split-isolated DSEC clips."""
+"""Event-only next-window and fixed-cutoff forecasting on continuous DSEC clips."""
 
 from pathlib import Path
 
@@ -7,23 +7,23 @@ import torch
 
 from .definitions import DEFAULT_SPLITS, MissingDataError, require_int
 from .event_reader import EventStream, H5HandleCache
-from .events import COORDINATE_FRAME, load_event_windows
+from .events import COORDINATE_FRAME, events_to_occupancy, load_event_windows
 from .rgb import _size
 
 
 class EventSSLDataset:
     """Read timestamp metadata and events without RGB images or detection labels.
 
-    Four observed intervals require five timestamp boundaries; the next
-    timestamp verifies continuity through the final supervised interval.
-    Coverage filtering belongs to this independent pretraining inventory.
+    The original recipe supervises the next window at every history endpoint.
+    Direct supervision uses disjoint future windows after the last endpoint.
     """
 
     def __init__(self, root, split="train", context_frames=4, stride=1, tolerance_us=1000,
                  sequences=None, sample_ids=None, horizontal_flip_prob=0.0, event_bins=10,
                  event_size=(512, 1024), event_window_us=50000, event_target_size=(128, 256),
-                 grid_size=(32, 64), event_activity_threshold=1):
+                 grid_size=(32, 64), event_activity_threshold=1, horizon_steps=1):
         require_int(context_frames, "context_frames", 1)
+        require_int(horizon_steps, "horizon_steps", 1)
         require_int(stride, "stride", 1)
         require_int(tolerance_us, "tolerance_us", 0)
         require_int(event_bins, "event_bins", 1)
@@ -37,6 +37,7 @@ class EventSSLDataset:
         self.root = Path(root).expanduser().resolve()
         self.split = split
         self.context_frames = int(context_frames)
+        self.horizon_steps = int(horizon_steps)
         self.stride = int(stride)
         self.tolerance_us = int(tolerance_us)
         self.horizontal_flip_prob = float(horizontal_flip_prob)
@@ -94,12 +95,12 @@ class EventSSLDataset:
                 invalid = np.abs(np.diff(times) - self.event_window_us) > self.tolerance_us
                 prefix = np.concatenate(([0], np.cumsum(invalid)))
                 available_start, available_end = self._stream(name).available_time_range
-                for end in range(self.context_frames, len(times) - 1, self.stride):
+                for end in range(self.context_frames, len(times) - self.horizon_steps, self.stride):
                     boundary = end - self.context_frames
-                    if prefix[end + 1] != prefix[boundary]:
+                    if prefix[end + self.horizon_steps] != prefix[boundary]:
                         continue
                     first_start = int(times[boundary + 1]) - self.event_window_us
-                    last_stop = int(times[end]) + self.event_window_us
+                    last_stop = int(times[end]) + self.horizon_steps * self.event_window_us
                     if first_start >= available_start and last_stop <= available_end:
                         windows.append((name, end))
         finally:
@@ -112,11 +113,26 @@ class EventSSLDataset:
     def __getitem__(self, index):
         name, end = self.windows[index]
         times = self.timestamps[name][end - self.context_frames + 1:end + 1]
+        stream = self._stream(name)
+        direct = self.horizon_steps > 1
         sample = load_event_windows(
-            self._stream(name), times, event_size=self.event_size, bins=self.event_bins,
+            stream, times, event_size=self.event_size, bins=self.event_bins,
             window_us=self.event_window_us, grid_size=self.grid_size,
-            activity_threshold=self.event_activity_threshold, future_target_size=self.event_target_size,
+            activity_threshold=self.event_activity_threshold,
+            future_target_size=None if direct else self.event_target_size,
         )
+        target_starts = times
+        if direct:
+            # One contiguous read. Forty 5 ms bins give exactly the four
+            # half-open targets, independent of jitter in future timestamps.
+            start = int(times[-1])
+            stop = start + self.horizon_steps * self.event_window_us
+            target_starts = start + np.arange(self.horizon_steps) * self.event_window_us
+            occupancy = events_to_occupancy(
+                stream.read_events(start, stop), start, stop, self.event_target_size,
+                bins=self.horizon_steps * self.event_bins,
+            )
+            sample["future_event_target"] = occupancy.unflatten(0, (self.horizon_steps, self.event_bins))
         flipped = self.horizontal_flip_prob > 0 and torch.rand(()).item() < self.horizontal_flip_prob
         if flipped:
             sample["history_events"] = sample["history_events"].flip(-1)
@@ -126,8 +142,8 @@ class EventSSLDataset:
         sample["meta"] = {
             "sample_id": f"{name}:{end}", "input_cutoff_us": int(times[-1]),
             "event_start_us": (times - self.event_window_us).tolist(),
-            "event_end_us": times.tolist(), "future_event_start_us": times.tolist(),
-            "future_event_end_us": (times + self.event_window_us).tolist(),
+            "event_end_us": times.tolist(), "future_event_start_us": target_starts.tolist(),
+            "future_event_end_us": (target_starts + self.event_window_us).tolist(),
             "horizontal_flipped": bool(flipped), "coordinate_frame": COORDINATE_FRAME,
         }
         return sample

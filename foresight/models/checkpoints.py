@@ -56,7 +56,7 @@ def event_input_spec(config):
     """Event-only training protocol, without any RGB asset or label dependency."""
     data = config["data"]
     event = config["model"]["event"]
-    return {
+    spec = {
         "context_frames": data.get("context_frames", 4),
         "tolerance_us": data.get("tolerance_us", 1000),
         "events": dict(bins=data.get("event_bins", 10), window_us=data.get("event_window_us", 50000),
@@ -67,6 +67,10 @@ def event_input_spec(config):
                              target_size=list(config["model"]["event_decoder"]["target_size"]),
                              window_us=50000, bins=data.get("event_bins", 10)),
     }
+    steps = config.get("event_ssl", {}).get("horizon_steps", 1)
+    if steps > 1:
+        spec["event_target"].update(supervision="direct", horizon_ms=[50 * h for h in range(1, steps + 1)])
+    return spec
 
 
 def load_event_initializer(encoder, filename, *, config, decoder=None):
