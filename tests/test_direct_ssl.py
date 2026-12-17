@@ -1,4 +1,4 @@
-"""Check the legacy Event SSL transfer and Direct fine-tuning on small CPU tensors."""
+"""Check single- and multi-horizon Event SSL transfer on small CPU tensors."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -28,6 +28,10 @@ def test_direct_ssl_configs_share_the_direct_recipe(tmp_path, monkeypatch):
     assert aux == dict(ssl, output_dir=str(tmp_path / "outputs/direct_m1_ssl_aux"),
                        model=dict(ssl["model"], event_decoder=dict(hidden_dim=128, target_size=[128, 256])),
                        optimization=dict(ssl["optimization"], event_future_weight=0.1, event_focal_gamma=2.0))
+    multi = load_config("configs/direct_m1_ssl_multihorizon.yaml")
+    multi_path = str(tmp_path / "outputs/event_ssl_multihorizon/checkpoints/best.ckpt")
+    assert multi == dict(ssl, output_dir=str(tmp_path / "outputs/direct_m1_ssl_multihorizon"),
+                         model=dict(ssl["model"], event_checkpoint=multi_path))
 
 
 class SmallForecaster(FourFrameForecaster):
@@ -41,26 +45,35 @@ class SmallForecaster(FourFrameForecaster):
 
 
 @pytest.fixture
-def pretrained(tmp_path, monkeypatch):
+def pretrained(tmp_path, monkeypatch, variant):
     monkeypatch.setenv("Work", str(tmp_path))
     torch.manual_seed(19)
     encoder = tiny_encoder(feature_dim=8, in_channels=20)
     decoder = EventFutureDecoder(feature_dim=8, grid_size=(2, 4), hidden_dim=8, target_size=(8, 16))
+    target = dict(representation="raw-count-occupancy", layout="time-bin-polarity-height-width",
+                  target_size=[8, 16], window_us=50000, bins=10)
+    if variant == "ssl_multihorizon":
+        # A four-window output head has incompatible weights with the single-window decoder.
+        decoder.output = torch.nn.Conv2d(decoder.output.in_channels, 80, 1)
+        decoder.architecture["horizon_steps"] = 4
+        target.update(supervision="direct", horizon_ms=[50, 100, 150, 200])
     modules = torch.nn.ModuleDict(dict(event_encoder=encoder, event_decoder=decoder))
     # Match the original event_ssl Lightning task's top-level component names.
     events = dict(bins=10, input_size=[32, 64], window_us=50000, coordinates="left_distorted_event",
                   representation="polarity-major-count-log1p", activity_threshold=1)
     path = tmp_path / "ssl.ckpt"
-    torch.save(dict(foresight_format=TRAINING_FORMAT, stage="event_ssl", input_spec=dict(events=events),
+    torch.save(dict(foresight_format=TRAINING_FORMAT, stage="event_ssl",
+                    input_spec=dict(events=events, event_target=target),
                     event_encoder_architecture=encoder.architecture, event_decoder_architecture=decoder.architecture,
                     state_dict=modules.state_dict()), path)
     return path, encoder, decoder
 
 
-@pytest.mark.parametrize("aux", [False, True])
-def test_transfer_train_resume_and_load_for_inference(tmp_path, pretrained, aux, monkeypatch):
+@pytest.mark.parametrize("variant", ["ssl", "ssl_aux", "ssl_multihorizon"])
+def test_transfer_train_resume_and_load_for_inference(tmp_path, pretrained, variant, monkeypatch):
     path, encoder, decoder = pretrained
-    cfg = load_config("configs/direct_m1_ssl_aux.yaml" if aux else "configs/direct_m1_ssl.yaml")
+    aux = variant == "ssl_aux"
+    cfg = load_config(f"configs/direct_m1_{variant}.yaml")
     cfg["data"]["image_size"] = [28, 56]
     cfg["model"]["event"]["input_size"] = [32, 64]
     cfg["model"].update(detector_checkpoint=None, event_checkpoint=str(path))
@@ -102,6 +115,9 @@ def test_transfer_train_resume_and_load_for_inference(tmp_path, pretrained, aux,
     last = tmp_path / "last.ckpt"
     saved = {"state_dict": task.state_dict()}
     task.on_save_checkpoint(saved)
+    if not aux:
+        assert "event_decoder_architecture" not in saved
+        assert not any(name.startswith("event_decoder.") for name in saved["state_dict"])
     torch.save(saved, last)
     path.unlink()  # Only the downstream checkpoint should be needed now.
     restored = PredictorTask(resume_config(cfg, last, "predictor"), forecaster=SmallForecaster())

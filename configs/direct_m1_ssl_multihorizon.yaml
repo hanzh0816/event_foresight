@@ -1,0 +1,5 @@
+# Transfer only the Event encoder trained to predict four future windows.
+extends: direct_m1_ssl.yaml
+output_dir: $Work/outputs/direct_m1_ssl_multihorizon
+model:
+  event_checkpoint: $Work/outputs/event_ssl_multihorizon/checkpoints/best.ckpt

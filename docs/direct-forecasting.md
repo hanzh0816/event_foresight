@@ -9,6 +9,7 @@
 | M1-Direct 时间分箱消融 | RGB 和窗内均分的历史 Event | `configs/direct_m1_bin_mean.yaml` | `outputs/direct_m1_bin_mean` |
 | M1-Direct SSL | RGB 和历史 Event，加载预训练 Event 编码器 | `configs/direct_m1_ssl.yaml` | `outputs/direct_m1_ssl` |
 | M1-Direct SSL+aux | 同上，另用下一窗口的事件占用标签 | `configs/direct_m1_ssl_aux.yaml` | `outputs/direct_m1_ssl_aux` |
+| M1-Direct Multi-horizon Event SSL | RGB 和历史 Event，加载四窗口预训练的 Event 编码器 | `configs/direct_m1_ssl_multihorizon.yaml` | `outputs/direct_m1_ssl_multihorizon` |
 
 ## 启动
 
@@ -104,6 +105,24 @@ python -m foresight.evaluate_direct --config configs/direct_m1_ssl_aux.yaml \
 ```
 
 建议导出实验名分别用 `261217-v3.1-M1-direct-ssl` 和 `261217-v3.1-M1-direct-ssl-aux`。比较 SSL 与 M1-Direct，衡量包含额外预训练预算的整体收益。比较 SSL+aux 与 SSL，检验相同初始化下继续监督下一窗口事件占用的效果。
+
+## M1-Direct 的多时距 Event 预训练与迁移
+
+两个阶段共用同一个 `Work` 目录。在 `codex/event-future-ssl` 分支运行预训练，使用最后一个历史状态预测观测截止后连续四个 50 ms 窗口的事件占用。
+
+```bash
+python -m foresight.train --config configs/event_ssl_multihorizon.yaml
+```
+
+预训练完成后，在 `codex/direct-event-ssl` 分支运行微调和评测。配置继承 `direct_m1_ssl.yaml`，将初始化权重改为 `$Work/outputs/event_ssl_multihorizon/checkpoints/best.ckpt`，并单独保存微调产物。首次微调不传 `--resume`。
+
+```bash
+python -m foresight.train --config configs/direct_m1_ssl_multihorizon.yaml
+python -m foresight.evaluate_direct --config configs/direct_m1_ssl_multihorizon.yaml \
+  --ckpt "$Work/outputs/direct_m1_ssl_multihorizon/checkpoints/best.ckpt"
+```
+
+微调仅迁移 RVT-S、FPN 和输出投影，丢弃预训练的 80 通道 Decoder。预测器和融合层从随机初始化开始，读取全部四个历史状态，只优化四时距平均 RGB 特征损失（SmoothL1 β=0.1）。建议导出实验名为 `261217-v3.1-M1-direct-ssl-multihorizon`，与单窗口预训练的 M1-Direct SSL 比较 +150、+200 ms 的 AP 和四时距平均 AP。
 
 ## 从已有评测导出到工作台
 
