@@ -52,7 +52,9 @@ python -m foresight.evaluate_direct --config "configs/$model.yaml" \
   --ckpt "$root/checkpoints/best.ckpt"
 ```
 
-默认加载一次模型，依次评测 val 和 test，结果保存在 `$root/eval_direct/both/full-<时间戳>/` 下的 `val/` 和 `test/`。指定 `--output-dir` 时请使用新目录。单独评测可选 `--split val`、`--split test` 或 `--split train`，结果直接写入本次输出目录。检查流程可加 `--max-samples 8 --batch-size 2 --workers 0`。
+独立评测自动使用本机全部可见 GPU，无需 `torchrun`。可用 `CUDA_VISIBLE_DEVICES=0,1` 限定两张卡。`--batch-size` 和 `--workers` 按卡设置，`--max-samples` 对每个划分的全部 GPU 合计生效。程序汇总所有卡的预测后统一计分。参照[单卡与多卡对照](rollout-evaluation.md#multi-gpu)检查结果时，使用 `foresight.evaluate_direct` 和上面的 Direct 配置及权重。
+
+默认依次评测 val 和 test，结果保存在 `$root/eval_direct/both/full-<时间戳>/` 下的 `val/` 和 `test/`。指定 `--output-dir` 时请使用新目录。单独评测可选 `--split val`、`--split test` 或 `--split train`，结果直接写入本次输出目录。检查流程可加 `--max-samples 8 --batch-size 2 --workers 0`。
 
 每个划分沿用四档共同起点与相同的运动分组。每个起点只编码一次历史，四个查询之间不回填预测结果。每个时距分别计算全集、高动态和非匀速 Top 20% 的检测与特征指标。每个划分保存 `inventory.json`、四份预测缓存和 `metrics.json`，其中 `mode` 为 `direct`。AP 和 AR 取值为 0–1。
 
