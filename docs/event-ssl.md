@@ -6,6 +6,63 @@
 
 ## Multi-horizon Event SSL
 
+### P0 交叉评分与训练预算
+
+目标是检查四窗模型能否区分未来不同时间段，并核对原单窗口与四窗口预训练的有效批量、训练起点数和优化步数。只使用 `codex/event-future-ssl` 分支。本实验不需要训练或运行下游模型。
+
+#### 内网 Agent 执行提示词
+
+```text
+请在 event_foresight 的 codex/event-future-ssl 分支更新代码，按 docs/event-ssl.md
+的 P0 小节执行单元测试并生成四窗交叉评分报告。先读已有验证记录。
+若没有最佳轮矩阵，先搜索实际训练目录，仍缺失时只用四窗预训练的 best.ckpt
+重算一次完整 val。不要执行文档其他训练命令，不改动原训练目录或上传工作台。
+请直接粘贴代码版本、测试结果和完整 ssl.md，注明矩阵的来源。缺项写 NA 和原因。
+```
+
+#### 读取已有记录
+
+在仓库根目录执行，确保 `$Work` 是实际运行根目录的绝对路径。
+
+```bash
+git fetch origin
+git switch codex/event-future-ssl
+git pull --ff-only origin codex/event-future-ssl
+git rev-parse --short HEAD
+python -m pytest -q tests/test_ssl_diagnostics.py tests/test_validate_ssl.py
+
+OUT="$Work/outputs/p0_ssl_$(date +%Y%m%d_%H%M%S)"
+python -m scripts.ssl_diagnostics --data-root "$Work/DSEC" --output-dir "$OUT"
+```
+
+报告会打印到终端，并写入 `$OUT/ssl.md`、`$OUT/ssl.json`。原单窗口和四窗口目录默认为 `$Work/outputs/v31_event_ssl_pretrain`、`$Work/outputs/event_ssl_multihorizon`。目录已迁移时，用 `--single-dir`、`--multi-dir` 指定实际目录。以下步骤不需要 GPU。
+
+- 从 `last.ckpt` 读取最后保存的全局优化步数和训练设置。如果缺失，记录可由 `best.ckpt` 或保存的 YAML 恢复的配置项，不以最佳轮步数代替总步数。每卡批量 × 进程数 × 梯度累积步数为完整批次的有效批量。
+- 训练起点数优先读取保存的清单。传入 `--data-root` 时，缺少清单会按原配置和当前 DSEC 的时间戳、事件流覆盖范围重建，不解码图像或体素。重建值不含分布式补齐，不代表读取过的样本总数。没有 DSEC 时可省略该参数。
+- 四窗的 `validation_history.jsonl` 已保存逐时距诊断。选择现有记录中 `metrics.event_future_loss` 最低的一轮。若仅有 `metrics_val.json`，该文件代表最近一次验证，只有 epoch 和 global_step 都与同一次训练的 `best.ckpt` 一致时才作为最佳轮使用。
+
+#### 仅当缺少最佳验证矩阵时重算
+
+若原报告包含最佳轮的两张矩阵，到此结束。否则确认四窗预训练权重存在，使用一张 GPU 在全量 val 上重新验证一次。权重迁移后相应修改 `--ckpt`。使用与上文相同的 `OUT`，其 `recomputed` 子目录必须尚不存在。
+
+```bash
+python -m scripts.validate_ssl \
+  --ckpt "$Work/outputs/event_ssl_multihorizon/checkpoints/best.ckpt" \
+  --data-root "$Work/DSEC" --output-dir "$OUT/recomputed"
+python -m scripts.ssl_diagnostics --data-root "$Work/DSEC" \
+  --validation-dir "$OUT/recomputed" --output-dir "$OUT"
+```
+
+验证脚本按原精度加载四窗 Event 编码器与解码器，使用全部 val 序列。新报告标记 `recomputed=true`，保留权重的原始轮次和步数。再次汇总时只替换验证数据来源，预算仍取自两个训练目录。若权重不可用，保留已有报告并注明哪些值无法恢复。
+
+#### 回传与解读
+
+回传完整 Markdown，包含单窗和四窗的训练预算、验证来源、轮次、步数、验证起点数、平均 focal loss、两张 4×4 矩阵和逐窗 precision、recall、activity。矩阵行是预测窗口，列是真实窗口。50、100、150、200 ms 分别表示四个连续 50 ms 窗口的右端点。
+
+每列固定真实窗口。focal loss 的优势为其余预测的最低损失减正确预测损失，IoU 的优势为正确预测值减其余预测的最高值。正数表示正确窗口占优，零表示并列。重点检查后两个窗口，分差很小时需考虑相邻窗口事件分布相似的影响。这里的 IoU 衡量事件占用，独立于检测框 AP。
+
+### 预训练
+
 在 `codex/event-future-ssl` 分支的仓库根目录运行。两个阶段共用同一个绝对路径 `$Work`，预训练只读取 `$Work/DSEC` 中的时间戳和左相机事件。
 
 ```bash
