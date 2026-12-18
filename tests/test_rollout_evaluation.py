@@ -8,7 +8,7 @@ import torch
 from foresight.config import resolve_config_path
 from foresight.data.rollout import rollout_dataset
 from foresight.evaluate_rollout import main
-from foresight.evaluation.rollout import _region_rows, inventory, predict, score_cached
+from foresight.evaluation.horizons import _region_rows, cache_predictions, inventory, score_cached
 from foresight.export_dashboard import main as export
 from scripts.summarize_rollout import rows
 from test_data import rgb_fixture
@@ -18,6 +18,7 @@ from test_data import rgb_fixture
     ["--config", "configs/evaluate_rgb.yaml"],
     ["--ckpt", "best.ckpt"],
     ["--upper-bound", "--ckpt", "best.ckpt"],
+    ["--config", "configs/evaluate_rgb.yaml", "--ckpt", "best.ckpt", "--direct"],
     ["--upper-bound", "--model", "b1"],
     ["--upper-bound", "--experiment-name", "example"],
 ])
@@ -53,7 +54,7 @@ def test_evaluation_selects_architecture_from_any_config(tmp_path, monkeypatch):
 def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, split):
     from contextlib import nullcontext
     from types import SimpleNamespace
-    from foresight.evaluation import rollout
+    from foresight.evaluation import horizons, rollout
 
     monkeypatch.setenv("Work", str(tmp_path))
     loads = []
@@ -64,20 +65,23 @@ def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, s
         args += ["--config", "configs/evaluate_m1_beta01.yaml", "--ckpt", "best.ckpt"]
     if split != "both":
         args += ["--split", split]
-    monkeypatch.setattr(rollout, "setup_cuda", lambda config: "cpu")
-    monkeypatch.setattr(rollout, "inference_context", lambda config: nullcontext())
-    monkeypatch.setattr(rollout, "_asset", lambda path: {"path": str(path), "sha256": "e" * 64})
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(rollout, "setup_cuda", lambda config, rank: "cpu")
+    monkeypatch.setattr(horizons, "inference_context", lambda config: nullcontext())
+    monkeypatch.setattr(horizons, "_asset", lambda path: {"path": str(path), "sha256": "e" * 64})
+    forecast = object()
 
     def load(config, persistence):
         loads.append(persistence)
-        return SimpleNamespace(to=lambda device: None)
+        return SimpleNamespace(to=lambda device: SimpleNamespace(rollout_features=forecast))
 
     monkeypatch.setattr(rollout, "load_pipeline", load)
-    monkeypatch.setattr(rollout, "rollout_dataset", lambda config, split: nullcontext(
+    monkeypatch.setattr(horizons, "rollout_dataset", lambda config, split: nullcontext(
         SimpleNamespace(split=split, full_inventory_size=2)))
     groups = {"all": [0, 1], "high_motion": [0], "nonuniform": [1]}
-    monkeypatch.setattr(rollout, "inventory", lambda *args: {"groups": groups})
-    monkeypatch.setattr(rollout, "predict", lambda *args, **kwargs: None)
+    monkeypatch.setattr(horizons, "inventory", lambda *args: {"groups": groups})
+    calls = []
+    monkeypatch.setattr(horizons, "cache_predictions", lambda *args, forecast, shard: calls.append(forecast))
 
     def score(dataset, h, groups, path):
         return {key: dict(metadata=dict(split=dataset.split, subset=key, horizon_steps=h, prediction_ms=50*h,
@@ -86,7 +90,7 @@ def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, s
                           metrics=dict(AP=h / 10, APs=None), per_class={"car": dict(AP=.1, AR=.2, num_gt=2)})
                 for key, ids in groups.items()}
 
-    monkeypatch.setattr(rollout, "score_cached", score)
+    monkeypatch.setattr(horizons, "score_cached", score)
     root = main(args)
     assert loads == [upper]
     assert root.name.startswith("smoke-2-")
@@ -103,6 +107,7 @@ def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, s
     assert json.loads(text)["experiment_name"] == "任意实验"
     results = json.loads(text)["results"]
     splits = ["val", "test"] if split == "both" else [split]
+    assert calls == [None if upper else forecast] * len(splits)
     assert len(results) == 12 * len(splits)
     for name in splits:
         raw = json.loads(((root / name if split == "both" else root) / "metrics.json").read_text())
@@ -158,7 +163,7 @@ def test_reference_detects_each_true_target_without_a_predictor(tmp_path):
 
     rgb = torch.arange(1, 9, dtype=torch.float32).reshape(2, 4, 1, 1, 1) / 10
     meta = [dict(sample_id=str(i), target_ids=[f"{i}/{h}" for h in range(1, 5)]) for i in range(2)]
-    predict(Reference(), [dict(future_rgb_target=rgb, meta=meta)], "cpu", tmp_path, reference=True)
+    cache_predictions(Reference(), [dict(future_rgb_target=rgb, meta=meta)], "cpu", tmp_path, forecast=None)
     for h in range(1, 5):
         cache = json.loads((tmp_path / f"h{h}_predictions.json").read_text())
         assert cache["region_totals"] is None

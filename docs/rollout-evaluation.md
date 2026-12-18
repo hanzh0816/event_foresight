@@ -1,6 +1,6 @@
 # DSEC 四步评测与单方法导出
 
-一次评测一个预测器或真实帧检测上界。默认只加载一次模型，依次完成 val、test。评测只保存原始结果。交付时再指定实验名称，导出一份包含两个划分、4 个时距 × 3 个子集的 `dashboard-import.json`，共 24 条记录。
+一次评测一个预测器或真实帧检测上界。默认依次评测 val、test。评测只保存原始结果。交付时再指定实验名称，导出一份包含两个划分、4 个时距 × 3 个子集的 `dashboard-import.json`，共 24 条记录。
 
 ## 在内网运行
 
@@ -38,6 +38,34 @@ CUDA_VISIBLE_DEVICES=0 python -m foresight.evaluate_rollout --upper-bound
 ```
 
 上界默认使用 `configs/evaluate_rgb.yaml`，可用 `--config` 更换推理配置。`--upper-bound` 与 `--ckpt` 互斥，配置中的预测器权重也会清空。每个起点分别取 +50、+100、+150、+200 ms 的真实 RGB，经冻结 DINOv2 和共享检测头直接检测。四次检测相互独立，不经过预测器。与预测模型共用观测起点、运动分组和检测头。该参照可以看见真实目标帧，单独报告检测指标，不参与因果预测排名。
+
+<a id="multi-gpu"></a>
+
+## 单机多卡评测
+
+直接运行原有命令即可使用全部可见 GPU，无需 `torchrun`。指定 `CUDA_VISIBLE_DEVICES=0,1` 可用两张卡，指定 `CUDA_VISIBLE_DEVICES=0` 可用单卡。`--batch-size` 和 `--workers` 均按卡设置。例如，8 张卡各用 4 个 worker，共启动 32 个数据加载进程。
+
+每个划分先按 `--max-samples` 截取起点，再统一选取高动态和非匀速子集。每张卡独立加载模型，处理连续的一段批次。批次数少于卡数时，只给有数据的卡分配任务。评测程序按原始起点顺序合并预测框和特征统计，再对各组完整样本计算 COCO AP 和按 patch 数加权的特征误差。结果目录和导出命令保持不变。
+
+### 单卡与双卡对照
+
+以下命令用同一权重评测 val 前 17 个起点。每批 2 个起点，共 9 批，最后一批只有 1 个起点。两次运行都应保留全部 17 个起点，两个运动子集各含 4 个起点。
+
+```bash
+out="$Work/outputs/rollout/check-$(date +%Y%m%d-%H%M%S)"
+for devices in 0 0,1; do
+  CUDA_VISIBLE_DEVICES="$devices" python -m foresight.evaluate_rollout \
+    --config configs/evaluate_m1_beta01.yaml \
+    --ckpt "$Work/outputs/v31_m1_beta01/checkpoints/best.ckpt" \
+    --split val --max-samples 17 --batch-size 2 --workers 2 \
+    --output-dir "$out/$devices"
+done
+cmp "$out/0/inventory.json" "$out/0,1/inventory.json"
+```
+
+- 逐时距比较 `h1_predictions.json` 到 `h4_predictions.json`。两次的 `sample_id` 和 `target_id` 顺序应相同，`sample_id` 应与 `inventory.json` 中的 `groups.all` 完全一致。
+- 比较 `metrics.json` 中各组的样本数、GT 数、AP、AP75、AR100 和全图、前景、背景的 L1 与 cosine。样本数和 GT 数应完全一致。浮点指标有差异时，记录精度、GPU 型号、最大绝对差和对应的时距及子集。
+- 对照真实帧上界时，将上例的 `--config` 和 `--ckpt` 两项替换为 `--upper-bound`，使用新输出目录。上界的 `region_totals` 为 `null`，只比较检测指标。也可用 `--max-samples 1` 检查两卡可见时单个起点只出现一次。
 
 ## 导出到实验工作台
 
