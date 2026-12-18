@@ -85,12 +85,13 @@ def load_pipeline(config, checkpoint=None, *, persistence=False):
     return ForecastDetector(forecaster, detector, timing=timing).eval().requires_grad_(False)
 
 
-def setup_cuda(config):
+def setup_cuda(config, index=0):
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required; expose GPUs through CUDA_VISIBLE_DEVICES")
     torch.set_num_threads(config["runtime"]["cpu_threads"])
     torch.set_float32_matmul_precision("high")
-    return torch.device("cuda", 0)
+    torch.cuda.set_device(index)
+    return torch.device("cuda", index)
 
 
 def inference_context(config):

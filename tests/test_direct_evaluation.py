@@ -28,7 +28,8 @@ def test_direct_requires_a_config_and_predictor(args):
         main(args)
 
 
-def test_direct_evaluates_both_splits_once_per_batch(rgb_fixture, monkeypatch):
+@pytest.mark.parametrize("devices", [1, 2])
+def test_direct_evaluates_both_splits_once_per_batch(rgb_fixture, monkeypatch, devices):
     root = rgb_fixture[0]
     monkeypatch.setenv("Work", str(root))
     for split in ("val", "test"):
@@ -44,15 +45,16 @@ runtime:
 model:
   encoder_checkpoint: {cfg}
 """)
-    loads, calls = [], []
+    loads, calls, ranks = [], [], []
+    batch_size = 2 // devices
 
     class Model(nn.Module):
         forecaster = SimpleNamespace(grid_size=(1, 1), encode_latents=lambda x: torch.zeros(len(x), 1, 1))
 
         def direct_features(self, rgb, events, *, horizon_steps):
-            assert events is None and rgb.shape == (2, 4, 3, 28, 42)
+            assert events is None and rgb.shape == (batch_size, 4, 3, 28, 42)
             calls.append(horizon_steps)
-            return torch.arange(1., 5.).reshape(1, 4, 1, 1).expand(2, -1, -1, -1)
+            return torch.arange(1., 5.).reshape(1, 4, 1, 1).expand(batch_size, -1, -1, -1)
 
         def detector(self, features):
             # Only the first query finds the car at the annotated location.
@@ -65,12 +67,24 @@ model:
         loads.append(config["model"]["predictor_checkpoint"])
         return Model()
 
-    monkeypatch.setattr(direct, "setup_cuda", lambda config: "cpu")
+    def setup(config, rank):
+        ranks.append(rank)
+        return "cpu"
+
+    def reversed_workers(fn, args, nprocs):
+        # Completion order must not change sample order in the merged files.
+        for rank in reversed(range(nprocs)):
+            fn(rank, *args)
+
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: devices)
+    monkeypatch.setattr(torch.multiprocessing, "spawn", reversed_workers)
+    monkeypatch.setattr(direct, "setup_cuda", setup)
     monkeypatch.setattr(direct, "load_pipeline", load)
     args = ["--config", str(cfg), "--ckpt", str(cfg), "--detector-checkpoint", str(cfg),
-            "--workers", "0", "--batch-size", "2", "--max-samples", "2"]
+            "--workers", "0", "--batch-size", str(batch_size), "--max-samples", "2"]
     output = main(args)
-    assert loads == [str(cfg)] and calls == [4, 4]
+    assert ranks == list(reversed(range(devices)))
+    assert loads == [str(cfg)] * devices and calls == [4, 4] * devices
     assert output.parent == root / "outputs/direct_rgb/eval_direct/both"
     for split in ("val", "test"):
         folder = output / split
@@ -108,7 +122,7 @@ model:
             assert info["inventorySha256"] == source["inventory"]["sha256"]
             original = source["horizons"][str(info["horizonMs"] // 50)][info["subset"]]
             assert row["metrics"] == original["metrics"] and info["perClass"] == original["per_class"]
-    assert loads == [str(cfg)] and calls == [4, 4]
+    assert loads == [str(cfg)] * devices and calls == [4, 4] * devices
 
     # Invalid modes or missing predictor data must not overwrite an earlier export.
     path = output / "test/metrics.json"

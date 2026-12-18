@@ -65,7 +65,8 @@ def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, s
         args += ["--config", "configs/evaluate_m1_beta01.yaml", "--ckpt", "best.ckpt"]
     if split != "both":
         args += ["--split", split]
-    monkeypatch.setattr(rollout, "setup_cuda", lambda config: "cpu")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(rollout, "setup_cuda", lambda config, rank: "cpu")
     monkeypatch.setattr(horizons, "inference_context", lambda config: nullcontext())
     monkeypatch.setattr(horizons, "_asset", lambda path: {"path": str(path), "sha256": "e" * 64})
     forecast = object()
@@ -80,7 +81,7 @@ def test_evaluate_once_then_export_named_results(tmp_path, monkeypatch, upper, s
     groups = {"all": [0, 1], "high_motion": [0], "nonuniform": [1]}
     monkeypatch.setattr(horizons, "inventory", lambda *args: {"groups": groups})
     calls = []
-    monkeypatch.setattr(horizons, "cache_predictions", lambda *args, forecast: calls.append(forecast))
+    monkeypatch.setattr(horizons, "cache_predictions", lambda *args, forecast, shard: calls.append(forecast))
 
     def score(dataset, h, groups, path):
         return {key: dict(metadata=dict(split=dataset.split, subset=key, horizon_steps=h, prediction_ms=50*h,
