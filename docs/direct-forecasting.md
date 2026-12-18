@@ -10,6 +10,8 @@
 | M1-Direct SSL | RGB 和历史 Event，加载预训练 Event 编码器 | `configs/direct_m1_ssl.yaml` | `outputs/direct_m1_ssl` |
 | M1-Direct SSL+aux | 同上，另用下一窗口的事件占用标签 | `configs/direct_m1_ssl_aux.yaml` | `outputs/direct_m1_ssl_aux` |
 | M1-Direct Multi-horizon Event SSL | RGB 和历史 Event，加载四窗口预训练的 Event 编码器 | `configs/direct_m1_ssl_multihorizon.yaml` | `outputs/direct_m1_ssl_multihorizon` |
+| [M1-Direct SSL 引导 RGB 注意力](direct-p1.md) | 单窗 SSL，在 RGB 匹配中加入 Event Key | `configs/direct_m1_ssl_guided_keys.yaml` | `outputs/direct_m1_ssl_guided_keys` |
+| [M1-Direct SSL 特征差分监督](direct-p1.md) | 单窗 SSL，约束相邻未来时刻的 DINO 特征变化 | `configs/direct_m1_ssl_change.yaml` | `outputs/direct_m1_ssl_change` |
 
 ## 启动
 

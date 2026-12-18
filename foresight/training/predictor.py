@@ -53,6 +53,11 @@ class PredictorTask(_ForecastTask):
         self.smooth_l1_beta = options.setdefault("smooth_l1_beta", 0.1)
         if not math.isfinite(self.smooth_l1_beta) or self.smooth_l1_beta <= 0:
             raise ValueError("smooth_l1_beta must be finite and positive")
+        self.change_weight = options.get("change_weight", 0.0)
+        if not math.isfinite(self.change_weight) or self.change_weight < 0:
+            raise ValueError("change_weight must be finite and nonnegative")
+        if self.change_weight and not self.direct:
+            raise ValueError("change_weight requires direct supervision from a single observation cutoff")
         if hasattr(self.forecaster.predictor, "activation_checkpointing"):
             self.forecaster.predictor.activation_checkpointing = options.get("activation_checkpointing", True)
         self.align_weight = options.get("align_weight", 0.0 if self.direct else 0.1)
@@ -161,12 +166,20 @@ class PredictorTask(_ForecastTask):
                                       reduction="none").mean((0, 2, 3))
             loss = per_h.mean()
             losses = {f"h{50*h}": value for h, value in zip(HORIZONS, per_h.unbind())}
-            losses.update(prediction=loss, total=loss)
+            losses["prediction"] = loss
+            if self.change_weight:
+                # Three adjacent future pairs only. Gradients reach both ends of each pair.
+                change = F.smooth_l1_loss(prediction.float().diff(dim=1), target.float().diff(dim=1),
+                                          beta=self.smooth_l1_beta)
+                losses["change"] = change
+                loss = loss + self.change_weight * change
             if self.event_decoder is not None:
                 # Decode the same causal RVT states used by all four RGB queries.
                 event_loss = event_future_loss(self.event_decoder(event_features),
                                                batch["future_event_target"], gamma=self.event_focal_gamma)
-                losses.update(event_future=event_loss, total=loss + self.event_future_weight * event_loss)
+                losses["event_future"] = event_loss
+                loss = loss + self.event_future_weight * event_loss
+            losses["total"] = loss
             return losses, prediction, target
         pred_loss = F.smooth_l1_loss(prediction.float(), target.float(), beta=self.smooth_l1_beta)
         align = pred_loss.new_zeros(())
@@ -200,6 +213,8 @@ class PredictorTask(_ForecastTask):
                           if self.direct else ["prediction", "alignment", "total"])
         if self.event_decoder is not None:
             self.loss_keys.append("event_future")
+        if self.change_weight:
+            self.loss_keys.append("change")
         self.validation_totals = torch.zeros(len(self.loss_keys) + 1, device=self.device, dtype=torch.float64)
         self.region_totals = torch.zeros(len(self.horizons), 3, 3, device=self.device, dtype=torch.float64)
         self.validation_predictions = {h: [] for h in self.horizons}
@@ -243,6 +258,12 @@ class PredictorTask(_ForecastTask):
                         smooth_l1_beta=self.smooth_l1_beta, align_weight=self.align_weight)
         if self.event_decoder is not None:
             metadata.update(event_future_weight=self.event_future_weight, event_focal_gamma=self.event_focal_gamma)
+        if self.change_weight:
+            metadata["change_weight"] = self.change_weight
+        if getattr(self.forecaster.predictor, "event_guided_keys", False):
+            metadata["event_key_alpha"] = [block.event_key_alpha.detach().item()
+                                           for block in self.forecaster.predictor.blocks
+                                           if block.event_key_alpha is not None]
         self.last_report = {"metrics": metrics, "metadata": metadata}
 
         horizons = {}

@@ -59,11 +59,15 @@ class CausalCrossAttention(nn.Module):
         self.q, self.kv = nn.Linear(dim, dim), nn.Linear(dim, 2 * dim)
         self.proj = nn.Linear(dim, dim)
 
-    def forward(self, query, context, query_rope, context_rope, prefixes, chunk_size):
+    def project_kv(self, context):
+        return self.kv(self.context_norm(context)).reshape(
+            context.shape[0], -1, 2, self.heads, 64).unbind(2)
+
+    def forward(self, query, context, query_rope, context_rope, prefixes, chunk_size, *, projected_kv=None):
         """Attend to CPU-planned (query start, query end, visible KV count) runs."""
         batch, count, dim = query.shape
         q = self.q(self.query_norm(query)).reshape(batch, count, self.heads, 64).transpose(1, 2)
-        k, v = self.kv(self.context_norm(context)).reshape(batch, -1, 2, self.heads, 64).unbind(2)
+        k, v = self.project_kv(context) if projected_kv is None else projected_kv
         q = apply_rope_3d(q, query_rope)
         k = apply_rope_3d(k.transpose(1, 2), context_rope)
         v = v.transpose(1, 2)
@@ -117,11 +121,12 @@ class CrossAttentionBlock(nn.Module):
     """RGB cross-attention, gated Event cross-attention, spatial attention, FFN."""
 
     def __init__(self, dim, heads, mlp_ratio, dropout, event_enabled=False,
-                 gate_init=0.1, drop_path=0.0):
+                 gate_init=0.1, drop_path=0.0, event_guided_keys=False):
         super().__init__()
         self.rgb_attention = CausalCrossAttention(dim, heads, dropout)
         self.event_attention = CausalCrossAttention(dim, heads, dropout) if event_enabled else None
         self.gamma = nn.Parameter(torch.tensor(float(gate_init))) if event_enabled else None
+        self.event_key_alpha = nn.Parameter(torch.zeros(())) if event_enabled and event_guided_keys else None
         self.spatial_attention = SpatialSelfAttention(dim, heads, dropout)
         self.norm = nn.LayerNorm(dim)
         self.mlp = nn.Sequential(nn.Linear(dim, int(dim * mlp_ratio)), nn.GELU(),
@@ -132,10 +137,17 @@ class CrossAttentionBlock(nn.Module):
     def forward(self, query, context, query_rope, context_rope, rgb_prefixes,
                 spatial_rope, chunk_size, event_context=None, event_rope=None,
                 event_prefixes=None):
+        rgb_kv = event_kv = None
+        if self.event_key_alpha is not None and event_context is not None:
+            # Aligned historical tokens share coordinates. Mix keys before RoPE and
+            # reuse the unmodified Event projection for the second attention.
+            rgb_key, rgb_value = self.rgb_attention.project_kv(context)
+            event_kv = self.event_attention.project_kv(event_context)
+            rgb_kv = (rgb_key + self.event_key_alpha * event_kv[0], rgb_value)
         query = query + self.drop_path(self.rgb_attention(
-            query, context, query_rope, context_rope, rgb_prefixes, chunk_size))
+            query, context, query_rope, context_rope, rgb_prefixes, chunk_size, projected_kv=rgb_kv))
         if self.event_attention is not None and event_context is not None:
             query = query + self.drop_path(self.gamma.tanh() * self.event_attention(
-                query, event_context, query_rope, event_rope, event_prefixes, chunk_size))
+                query, event_context, query_rope, event_rope, event_prefixes, chunk_size, projected_kv=event_kv))
         query = query + self.drop_path(self.spatial_attention(query, spatial_rope, chunk_size))
         return query + self.drop_path(self.mlp(self.norm(query)))

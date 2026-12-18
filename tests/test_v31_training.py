@@ -47,14 +47,15 @@ class TinyEventForecaster(nn.Module):
     grid_size = (1, 2)
     feature_space = "tiny-v31-frozen-features"
 
-    def __init__(self, *, event_enabled=True, gate_init=0.1):
+    def __init__(self, *, event_enabled=True, gate_init=0.1, event_guided_keys=False):
         super().__init__()
         self.encoder = nn.Linear(3, self.feature_dim)
         self.event_encoder = TinyEvents() if event_enabled else None
         self.predictor = DINOWorldPredictor(
             grid_size=self.grid_size, history_length=self.history_length,
             feature_dim=self.feature_dim, hidden_dim=64, depth=2, heads=1,
-            mlp_ratio=2., query_chunk_size=0, event_enabled=event_enabled, gate_init=gate_init)
+            mlp_ratio=2., query_chunk_size=0, event_enabled=event_enabled, gate_init=gate_init,
+            event_guided_keys=event_guided_keys)
         self.architecture = dict(model="tiny-v31", image_size=list(self.image_size),
                                  feature_space=self.feature_space,
                                  predictor=deepcopy(self.predictor.architecture),

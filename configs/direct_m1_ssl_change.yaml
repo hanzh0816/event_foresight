@@ -1,0 +1,4 @@
+extends: direct_m1_ssl.yaml
+output_dir: $Work/outputs/direct_m1_ssl_change
+optimization:
+  change_weight: 0.1

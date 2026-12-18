@@ -11,7 +11,7 @@ from .attention import CrossAttentionBlock, rope_3d_tables
 
 PREDICTOR_DEFAULTS = dict(hidden_dim=768, depth=8, heads=12, mlp_ratio=4.0,
                           dropout=0.0, query_chunk_size=1024, drop_path=0.0,
-                          event_enabled=False, event_layers=None, gate_init=0.1)
+                          event_enabled=False, event_layers=None, gate_init=0.1, event_guided_keys=False)
 
 
 class DINOWorldPredictor(nn.Module):
@@ -28,7 +28,7 @@ class DINOWorldPredictor(nn.Module):
     def __init__(self, grid_size=(32, 64), history_length=4, feature_dim=768,
                  hidden_dim=768, depth=8, heads=12, mlp_ratio=4.0, dropout=0.0,
                  query_chunk_size=1024, drop_path=0.0,
-                 event_enabled=False, event_layers=None, gate_init=0.1):
+                 event_enabled=False, event_layers=None, gate_init=0.1, event_guided_keys=False):
         super().__init__()
         if len(grid_size) != 2 or any(type(x) is not int or x < 1 for x in grid_size):
             raise ValueError("grid_size must contain two positive integers")
@@ -44,6 +44,8 @@ class DINOWorldPredictor(nn.Module):
             raise ValueError("query_chunk_size must be a nonnegative integer")
         if type(event_enabled) is not bool or not math.isfinite(gate_init):
             raise ValueError("event_enabled must be bool and gate_init must be finite")
+        if type(event_guided_keys) is not bool or (event_guided_keys and not event_enabled):
+            raise ValueError("event_guided_keys must be boolean and requires Event attention when enabled")
         if event_layers is None:
             event_layers = list(range(1, depth + 1)) if event_enabled else []
         else:
@@ -56,6 +58,7 @@ class DINOWorldPredictor(nn.Module):
         self.history_length, self.feature_dim = history_length, feature_dim
         self.query_chunk_size = query_chunk_size
         self.event_enabled = event_enabled
+        self.event_guided_keys = event_guided_keys
         self.activation_checkpointing = False
         # Chunk sizes/checkpointing change execution, not the model's weights.
         self.architecture = dict(grid_size=list(grid_size), history_length=history_length,
@@ -64,6 +67,8 @@ class DINOWorldPredictor(nn.Module):
                                  drop_path=float(drop_path),
                                  event_enabled=event_enabled, event_layers=sorted(event_layers),
                                  rope="periods-1e-2-to-1e2-2pi-tyx-16-24-24-patch-centers-v31")
+        if event_guided_keys:
+            self.architecture["event_guided_keys"] = True
         self.context_proj = nn.Sequential(nn.Linear(feature_dim, hidden_dim), nn.LayerNorm(hidden_dim))
         self.event_proj = (nn.Linear(feature_dim, hidden_dim) if feature_dim != hidden_dim
                            else nn.Identity()) if event_enabled else None
@@ -72,7 +77,7 @@ class DINOWorldPredictor(nn.Module):
         rates = torch.linspace(0, drop_path, depth).tolist()
         self.blocks = nn.ModuleList([
             CrossAttentionBlock(hidden_dim, heads, mlp_ratio, dropout,
-                                index + 1 in event_layers, gate_init, rates[index])
+                                index + 1 in event_layers, gate_init, rates[index], event_guided_keys)
             for index in range(depth)])
         self.norm = nn.LayerNorm(hidden_dim)
         self.output_proj = nn.Linear(hidden_dim, feature_dim)
@@ -117,6 +122,9 @@ class DINOWorldPredictor(nn.Module):
     def _predict(self, history, context_times, query_times, observation_times,
                  event_context, event_times, event_grid):
         """Execute one prediction from caller-prepared CPU times."""
+        if self.event_guided_keys and event_context is not None:
+            if event_grid != self.grid_size or not torch.equal(event_times, context_times):
+                raise ValueError("Event-guided RGB keys require aligned RGB and Event grids and timestamps")
         spatial = math.prod(self.grid_size)
         rgb_prefixes = self._prefixes(context_times, observation_times, spatial, spatial)
         event_prefixes = (self._prefixes(event_times, observation_times, spatial, math.prod(event_grid))

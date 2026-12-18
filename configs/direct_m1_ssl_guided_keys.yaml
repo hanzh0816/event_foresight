@@ -1,0 +1,5 @@
+extends: direct_m1_ssl.yaml
+output_dir: $Work/outputs/direct_m1_ssl_guided_keys
+model:
+  predictor:
+    event_guided_keys: true

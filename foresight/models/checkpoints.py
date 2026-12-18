@@ -112,7 +112,7 @@ def load_rgb_initializer(forecaster, filename):
     expected_arch = dict(forecaster.predictor.architecture)
     actual_arch = dict(saved["forecaster_architecture"]["predictor"])
     for arch in (expected_arch, actual_arch):
-        for key in ("event_enabled", "event_layers", "gate_init"):
+        for key in ("event_enabled", "event_layers", "gate_init", "event_guided_keys"):
             arch.pop(key, None)
     if actual_arch != expected_arch:
         raise ValueError("RGB initializer and Event-RGB predictor architectures differ")

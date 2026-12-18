@@ -84,6 +84,11 @@ def resume_config(config, checkpoint, stage):
         saved_aux = bool(restored["optimization"].get("event_future_weight"))
         if saved_aux != bool(config["optimization"].get("event_future_weight")):
             raise ValueError("Cannot switch Event auxiliary supervision on or off when resuming training")
+        if (restored["model"].get("predictor", {}).get("event_guided_keys", False)
+                != config["model"].get("predictor", {}).get("event_guided_keys", False)):
+            raise ValueError("Cannot change event_guided_keys when resuming training")
+        if restored["optimization"].get("change_weight", 0) != config["optimization"].get("change_weight", 0):
+            raise ValueError("Cannot change change_weight when resuming training")
         # Legacy checkpoints predating the explicit beta setting used 1.0.
         restored["optimization"].setdefault("smooth_l1_beta", 1.0)
     restored["data"]["root"] = config["data"]["root"]

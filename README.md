@@ -6,6 +6,8 @@
 
 在 M1-Direct 上比较 [Event SSL 初始化与辅助监督](docs/direct-forecasting.md#event-ssl) 时，使用 `configs/direct_m1_ssl.yaml` 和 `configs/direct_m1_ssl_aux.yaml`。两者都从第一阶段的 Event SSL 权重开始训练，共用 Direct 评测入口。
 
+[Direct P1 实验](docs/direct-p1.md)分别检验 Event 引导的 RGB 注意力与相邻未来时刻的特征差分监督。两组都从单窗 Event SSL 开始，沿用 Direct 评测与工作台导出入口。
+
 本分支新训练的 SmoothL1 默认 β=0.1，恢复训练沿用 checkpoint 中的配置。历史单步 M1 消融见[训练与验证说明](docs/m1-beta01.md)。
 
 实现以项目 v3.1 设计为准。架构、监督、消融与验证记录见 [docs/v31.md](docs/v31.md)。2026-11-27 的实现已完成真实 DSEC 的 batch 1/3 BF16 前向、反向与因果性检查。2026-11-28 用合成特征对比完整 K/V＋mask 与可见 K/V 前缀，8 层 M2 predictor 的前向＋反向耗时下降约 58%–60%；不含 DINO、RVT 和数据读取。其他训练效率调整仅完成静态审查；未启动训练或评测 AP。

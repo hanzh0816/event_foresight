@@ -32,14 +32,20 @@ def test_direct_ssl_configs_share_the_direct_recipe(tmp_path, monkeypatch):
     multi_path = str(tmp_path / "outputs/event_ssl_multihorizon/checkpoints/best.ckpt")
     assert multi == dict(ssl, output_dir=str(tmp_path / "outputs/direct_m1_ssl_multihorizon"),
                          model=dict(ssl["model"], event_checkpoint=multi_path))
+    guided = load_config("configs/direct_m1_ssl_guided_keys.yaml")
+    assert guided == dict(ssl, output_dir=str(tmp_path / "outputs/direct_m1_ssl_guided_keys"),
+                          model=dict(ssl["model"], predictor=dict(ssl["model"]["predictor"], event_guided_keys=True)))
+    change = load_config("configs/direct_m1_ssl_change.yaml")
+    assert change == dict(ssl, output_dir=str(tmp_path / "outputs/direct_m1_ssl_change"),
+                          optimization=dict(ssl["optimization"], change_weight=0.1))
 
 
 class SmallForecaster(FourFrameForecaster):
     image_size = (28, 56)
     grid_size = (2, 4)
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, *, guided=False):
+        super().__init__(event_guided_keys=guided)
         self.event_encoder = tiny_encoder(feature_dim=self.feature_dim, in_channels=20)
         self.architecture["event_encoder"] = self.event_encoder.architecture
 
@@ -69,10 +75,12 @@ def pretrained(tmp_path, monkeypatch, variant):
     return path, encoder, decoder
 
 
-@pytest.mark.parametrize("variant", ["ssl", "ssl_aux", "ssl_multihorizon"])
+@pytest.mark.parametrize("variant", ["ssl", "ssl_aux", "ssl_multihorizon", "ssl_guided_keys", "ssl_change"])
 def test_transfer_train_resume_and_load_for_inference(tmp_path, pretrained, variant, monkeypatch):
     path, encoder, decoder = pretrained
     aux = variant == "ssl_aux"
+    guided = variant == "ssl_guided_keys"
+    change = variant == "ssl_change"
     cfg = load_config(f"configs/direct_m1_{variant}.yaml")
     cfg["data"]["image_size"] = [28, 56]
     cfg["model"]["event"]["input_size"] = [32, 64]
@@ -80,7 +88,7 @@ def test_transfer_train_resume_and_load_for_inference(tmp_path, pretrained, vari
     if aux:
         cfg["model"]["event_decoder"] = dict(hidden_dim=8, target_size=[8, 16])
     cfg["optimization"]["scheduler"] = "constant"
-    model = SmallForecaster()
+    model = SmallForecaster(guided=guided)
     predictor = deepcopy(model.predictor.state_dict())
     task = PredictorTask(cfg, forecaster=model)
     torch.testing.assert_close(model.event_encoder.state_dict(), encoder.state_dict())
@@ -92,7 +100,8 @@ def test_transfer_train_resume_and_load_for_inference(tmp_path, pretrained, vari
         batch["future_event_target"] = torch.rand(2, 4, 10, 2, 8, 16) < 0.1
     else:
         assert task.event_decoder is None
-    losses, prediction, _ = task.feature_outputs(batch)
+    losses, prediction, target = task.feature_outputs(batch)
+    assert ("change" in losses) == change
     if aux:
         torch.testing.assert_close(losses["total"], losses["prediction"] + 0.1 * losses["event_future"])
         changed = dict(batch, future_event_target=~batch["future_event_target"])
@@ -102,6 +111,16 @@ def test_transfer_train_resume_and_load_for_inference(tmp_path, pretrained, vari
         assert parameter_gradient_norm(task.event_decoder) > 0
         assert all(p.grad is None for p in model.predictor.parameters())
         task.zero_grad(set_to_none=True)
+    elif change:
+        expected = torch.stack([
+            F.smooth_l1_loss(prediction[:, i] - prediction[:, i-1], target[:, i] - target[:, i-1], beta=0.1)
+            for i in (1, 2, 3)
+        ]).mean()
+        torch.testing.assert_close(losses["change"], expected)
+        torch.testing.assert_close(losses["total"], losses["prediction"] + 0.1 * expected)
+        gradient = torch.autograd.grad(losses["change"], prediction, retain_graph=True)[0]
+        assert gradient[:, 0].abs().sum() > 0 and gradient[:, -1].abs().sum() > 0
+        torch.testing.assert_close(gradient.sum(dim=1), torch.zeros_like(gradient[:, 0]), atol=1e-7, rtol=0)
     else:
         torch.testing.assert_close(losses["total"], losses["prediction"])
     optimizer = task.configure_optimizers()
@@ -120,14 +139,17 @@ def test_transfer_train_resume_and_load_for_inference(tmp_path, pretrained, vari
         assert not any(name.startswith("event_decoder.") for name in saved["state_dict"])
     torch.save(saved, last)
     path.unlink()  # Only the downstream checkpoint should be needed now.
-    restored = PredictorTask(resume_config(cfg, last, "predictor"), forecaster=SmallForecaster())
+    restored = PredictorTask(resume_config(cfg, last, "predictor"), forecaster=SmallForecaster(guided=guided))
     restored.on_load_checkpoint(saved)
     restored.load_state_dict(saved["state_dict"], strict=True)
     if aux:
         torch.testing.assert_close(restored.event_decoder.state_dict(), task.event_decoder.state_dict())
         with pytest.raises(ValueError, match="auxiliary"):
             resume_config(load_config("configs/direct_m1_ssl.yaml"), last, "predictor")
-    inference = SmallForecaster()
+    if guided or change:
+        with pytest.raises(ValueError, match="event_guided_keys" if guided else "change_weight"):
+            resume_config(load_config("configs/direct_m1_ssl.yaml"), last, "predictor")
+    inference = SmallForecaster(guided=guided)
     inference.encoder.load_state_dict(model.encoder.state_dict())
     load_predictor(inference.predictor, last, forecaster=inference)
     torch.testing.assert_close(inference.state_dict(), model.state_dict())
@@ -141,7 +163,15 @@ def test_transfer_train_resume_and_load_for_inference(tmp_path, pretrained, vari
         restored.on_validation_epoch_end()
     metrics = restored.last_report["metrics"]
     assert ("event_future_loss" in metrics) == aux
-    assert metrics["total_loss"] == pytest.approx(metrics["prediction_loss"] + 0.1 * metrics.get("event_future_loss", 0))
+    assert ("change_loss" in metrics) == change
+    extra = metrics.get("event_future_loss", 0) + metrics.get("change_loss", 0)
+    assert metrics["total_loss"] == pytest.approx(metrics["prediction_loss"] + 0.1 * extra)
+    metadata = restored.last_report["metadata"]
+    if guided:
+        assert metadata["event_key_alpha"] == [b.event_key_alpha.item() for b in model.predictor.blocks]
+        assert any(metadata["event_key_alpha"])
+    if change:
+        assert metadata["change_weight"] == 0.1
     assert len(restored.last_report["horizons"]) == 4
 
 
@@ -156,3 +186,14 @@ def test_event_loss_balances_present_classes_per_frame():
     torch.testing.assert_close(loss, expected)
     loss.backward()
     assert scores.grad.isfinite().all()
+
+
+@pytest.mark.parametrize("weight", [-1.0, float("inf"), float("nan")])
+def test_invalid_change_weight(tmp_path, monkeypatch, weight):
+    monkeypatch.setenv("Work", str(tmp_path))
+    cfg = load_config("configs/direct_m1_ssl_change.yaml")
+    cfg["data"]["image_size"] = [28, 56]
+    cfg["model"].update(detector_checkpoint=None, event_checkpoint=None)
+    cfg["optimization"]["change_weight"] = weight
+    with pytest.raises(ValueError, match="change_weight"):
+        PredictorTask(cfg, forecaster=SmallForecaster())
